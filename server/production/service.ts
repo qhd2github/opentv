@@ -286,6 +286,21 @@ export class ProductionService {
       }
     };
     for (const stage of requested) await addPrerequisites(stage);
+    // Optional cross-stage inputs (art/cast for a screenplay, art/cast for
+    // storyboard) are not hard prerequisites, but accepted ones should still
+    // reach the adapter when they exist and are not being regenerated.
+    for (const stage of PRODUCTION_STAGES) {
+      if (selected.has(stage)) continue;
+      const backendId = effective(stage).backendId;
+      if (!backendId) continue;
+      const latest = await this.latestAcceptedArtifact(project.rootDir, stage, backendId);
+      if (!latest) continue;
+      accepted.set(stage, {
+        record: latest,
+        backendId,
+        path: path.join(project.rootDir, 'production', 'artifacts', stage, `${latest.id}.json`),
+      });
+    }
 
     const grouped = new Map<string, ProductionStage[]>();
     for (const stage of PRODUCTION_STAGES) {

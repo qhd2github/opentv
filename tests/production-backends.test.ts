@@ -329,6 +329,9 @@ describe('OpenTV production backend contract and switching', () => {
     assert.equal(outlineResult.ok, true);
     const scriptResult = await service.validateArtifact(project.id, 'script', { artifact: script, inputs: { outline } });
     assert.equal(scriptResult.ok, true);
+    const art = await readExample('novel-art', '渡口-art.json');
+    const artResult = await service.validateArtifact(project.id, 'art', { artifact: art });
+    assert.equal(artResult.ok, true);
 
     const context = await service.buildAgentContext(project.id, '请重新生成分镜');
     assert.ok(context);
@@ -337,6 +340,7 @@ describe('OpenTV production backend contract and switching', () => {
     assert.doesNotMatch(context.prompt, /<production_skill stage="script"/);
     assert.match(context.prompt, /Accepted upstream artifacts already exist/);
     assert.match(context.prompt, new RegExp(`script-${scriptResult.artifactHash?.slice(0, 16)}`));
+    assert.match(context.prompt, new RegExp(`art-${artResult.artifactHash?.slice(0, 16)}`));
     assert.match(context.prompt, /production\/artifacts\/script|production\\artifacts\\script/i);
   });
 
