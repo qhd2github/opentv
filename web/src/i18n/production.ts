@@ -46,17 +46,6 @@ export const enProduction = {
   },
   unavailableStage: 'Selected engine does not cover this stage',
   engineFallback: 'No engine assigned',
-  shortcuts: {
-    title: 'Pre-production shortcuts',
-    hint: 'Click to fill only one stage command, then review and send. Start with Outline; later buttons reuse accepted upstream artifacts.',
-    disabled: 'Wait for the running turn to finish before starting another stage.',
-    outline: 'With shuohao, adapt the following material into a 2 × 60-second, 9:16 vertical short drama. Do ONLY the adaptation outline now.\nGenre:\nAdaptation scope: selective\nOriginal text:',
-    characters: 'With shuohao and the accepted outline, do ONLY the character bible now.',
-    art: 'With shuohao and the accepted outline, do ONLY the scene and narrative-prop art bible now.',
-    script: 'With shuohao and the accepted outline, character bible and art bible, write the screenplay. Do ONLY the screenplay stage now.',
-    staging: 'With shuohao and the accepted screenplay, character bible and art bible, plan opening staging. Do ONLY the staging stage now.',
-    storyboard: 'With shuohao and the accepted screenplay, character bible, art bible and staging, break down the storyboard. Do ONLY the storyboard stage now.',
-  },
 };
 
 export const zhProduction: typeof enProduction = {
@@ -107,15 +96,4 @@ export const zhProduction: typeof enProduction = {
   },
   unavailableStage: '所选引擎不覆盖此阶段',
   engineFallback: '未分配引擎',
-  shortcuts: {
-    title: '前期制作 · 单步快捷',
-    hint: '点击只填入一个阶段命令，检查后发送。第一次先点“大纲”；后面的按钮会复用已通过的上游产物。',
-    disabled: '当前轮仍在运行，结束后再开始下一个阶段。',
-    outline: '用 shuohao 根据以下内容改编成 2 集 × 60 秒的 9:16 竖屏短剧，本轮只完成改编大纲。\n题材：\n改编幅度：抽核\n原文：',
-    characters: '用 shuohao 根据已通过的大纲，本轮只完成角色设定集。',
-    art: '用 shuohao 根据已通过的大纲，本轮只完成场景与叙事道具的美术设定。',
-    script: '用 shuohao 根据已通过的大纲、角色设定和美术设定，本轮只完成剧本。',
-    staging: '用 shuohao 根据已通过的剧本、角色设定和美术设定，本轮只完成开场站位。',
-    storyboard: '用 shuohao 根据已通过的剧本、角色设定、美术设定和开场站位，本轮只完成分镜拆解。',
-  },
 };

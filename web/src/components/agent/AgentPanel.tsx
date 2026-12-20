@@ -96,7 +96,6 @@ import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
-import { ProductionStageShortcuts } from './ProductionStageShortcuts';
 import agentPanelCss from './agent-panel.css?inline';
 import slashSkillsCss from '../home/slash-skills.css?inline';
 
@@ -1643,23 +1642,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             zh={isZh}
           />
         )}
-        <ProductionStageShortcuts
-          projectId={activeProjectId}
-          disabled={isRunning || hasPendingApproval || uploadingFiles}
-          onPick={(command, starterPrompt) => {
-            setInput((previous) => {
-              const existing = previous.trim();
-              if (!existing || /(?:^|\s)\/novel-(?:outline|characters|art|script|staging|storyboard)(?=\s|$)/.test(existing)) {
-                return `${command} ${starterPrompt}`;
-              }
-              return `${command} ${starterPrompt}\n\n${existing}`;
-            });
-            setSlashOpen(false);
-            setSlashQuery('');
-            setMentionOpen(false);
-            window.requestAnimationFrame(() => composerRef.current?.querySelector('textarea')?.focus());
-          }}
-        />
         {/* Collapsible Queued Follow-ups Panel */}
         {queuedMessages.length > 0 && activeSession && (
           <div className="otv-queue-panel">
