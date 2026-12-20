@@ -3970,14 +3970,6 @@
   align-items: baseline;
   gap: var(--od-space-2) var(--od-space-8);
 }
-.otv-production-shortcuts-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--od-space-6);
-  width: 100%;
-}
 .otv-production-shortcuts-title {
   color: var(--otv-text-1);
   font-size: var(--od-text-xs);

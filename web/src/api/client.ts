@@ -54,8 +54,6 @@ import type { OpenTvHookId } from '@shared/tracking-config';
 import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
   ProductionOverview,
-  ProductionReviewDecision,
-  ProductionReviewOverview,
   ProductionSelection,
   ProductionStage,
   ProductionValidationRequest,
@@ -1034,23 +1032,6 @@ export const api = {
     return request<ProductionValidationResult>(
       `/production/projects/${encodeURIComponent(projectId)}/stages/${encodeURIComponent(stage)}/validate`,
       { method: 'POST', body: JSON.stringify(payload) },
-    );
-  },
-
-  async getProductionReview(projectId: string): Promise<ProductionReviewOverview> {
-    return request<ProductionReviewOverview>(`/production/projects/${encodeURIComponent(projectId)}/review`);
-  },
-
-  async reviewProductionArtifact(
-    projectId: string,
-    stage: ProductionStage,
-    artifactId: string,
-    decision: ProductionReviewDecision,
-    note?: string,
-  ): Promise<ProductionReviewOverview> {
-    return request<ProductionReviewOverview>(
-      `/production/projects/${encodeURIComponent(projectId)}/stages/${encodeURIComponent(stage)}/review`,
-      { method: 'POST', body: JSON.stringify({ artifactId, decision, ...(note ? { note } : {}) }) },
     );
   },
 

@@ -97,7 +97,6 @@ import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
 import { ProductionStageShortcuts } from './ProductionStageShortcuts';
-import { ProductionReviewModal } from './ProductionReviewModal';
 import agentPanelCss from './agent-panel.css?inline';
 import slashSkillsCss from '../home/slash-skills.css?inline';
 
@@ -220,7 +219,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const choices = explicitSelection?.key === draftKey ? explicitSelection.values : {};
   const setChoices = (values: AgentExplicitSettings) => setSelection({ key: draftKey, values });
   const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [productionReviewOpen, setProductionReviewOpen] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
   const [projectFiles, setProjectFiles] = useState<
@@ -1648,7 +1646,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         <ProductionStageShortcuts
           projectId={activeProjectId}
           disabled={isRunning || hasPendingApproval || uploadingFiles}
-          onOpenReview={() => setProductionReviewOpen(true)}
           onPick={(command, starterPrompt) => {
             setInput((previous) => {
               const existing = previous.trim();
@@ -2520,19 +2517,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       )}
 
       <FilePreviewModal isZh={isZh} />
-      {productionReviewOpen && (
-        <ProductionReviewModal
-          projectId={activeProjectId}
-          onClose={() => setProductionReviewOpen(false)}
-          onUseAgentPrompt={(prompt) => {
-            setInput(prompt);
-            setSlashOpen(false);
-            setSlashQuery('');
-            setMentionOpen(false);
-            window.requestAnimationFrame(() => composerRef.current?.querySelector('textarea')?.focus());
-          }}
-        />
-      )}
     </aside>
   );
 };

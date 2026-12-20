@@ -20,7 +20,6 @@ interface ProductionStageShortcutsProps {
   projectId: string;
   disabled: boolean;
   onPick: (command: string, starterPrompt: string) => void;
-  onOpenReview: () => void;
 }
 
 /**
@@ -29,7 +28,7 @@ interface ProductionStageShortcutsProps {
  * sends it. Showing one stage per button prevents a vague "continue" from
  * authorizing the whole downstream pipeline by accident.
  */
-export function ProductionStageShortcuts({ projectId, disabled, onPick, onOpenReview }: ProductionStageShortcutsProps) {
+export function ProductionStageShortcuts({ projectId, disabled, onPick }: ProductionStageShortcutsProps) {
   const t = useI18n().production;
   const [stages, setStages] = useState<ShortcutStage[]>([]);
 
@@ -54,12 +53,7 @@ export function ProductionStageShortcuts({ projectId, disabled, onPick, onOpenRe
   return (
     <div className="otv-production-shortcuts" data-testid="production-stage-shortcuts">
       <div className="otv-production-shortcuts-head">
-        <div className="otv-production-shortcuts-heading">
-          <span className="otv-production-shortcuts-title">{t.shortcuts.title}</span>
-          <Button type="button" variant="ghost" size="sm" data-testid="open-production-review" onClick={onOpenReview}>
-            {t.review.open}
-          </Button>
-        </div>
+        <span className="otv-production-shortcuts-title">{t.shortcuts.title}</span>
         <span className="otv-production-shortcuts-hint">{t.shortcuts.hint}</span>
         {disabled && <span className="otv-production-shortcuts-disabled">{t.shortcuts.disabled}</span>}
       </div>
