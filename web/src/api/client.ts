@@ -53,6 +53,13 @@ import type {
 import type { OpenTvHookId } from '@shared/tracking-config';
 import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
+  ProductionOverview,
+  ProductionSelection,
+  ProductionStage,
+  ProductionValidationRequest,
+  ProductionValidationResult,
+} from '@shared/production';
+import type {
   AgentId,
   AgentModelsStatus,
   AgentStatus,
@@ -993,6 +1000,39 @@ export const api = {
         : {}),
     });
     return unwrap<UserSettingsConfig>(data, 'settings');
+  },
+
+  async getProductionOverview(projectId?: string): Promise<ProductionOverview> {
+    const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
+    return request<ProductionOverview>(`/production/overview${query}`);
+  },
+
+  async updateProductionGlobalSettings(selection: ProductionSelection): Promise<ProductionOverview> {
+    return request<ProductionOverview>('/production/settings/global', {
+      method: 'PUT',
+      body: JSON.stringify(selection),
+    });
+  },
+
+  async updateProductionProjectSettings(
+    projectId: string,
+    selection: ProductionSelection,
+  ): Promise<ProductionOverview> {
+    return request<ProductionOverview>(`/production/projects/${encodeURIComponent(projectId)}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(selection),
+    });
+  },
+
+  async validateProductionArtifact(
+    projectId: string,
+    stage: ProductionStage,
+    payload: ProductionValidationRequest,
+  ): Promise<ProductionValidationResult> {
+    return request<ProductionValidationResult>(
+      `/production/projects/${encodeURIComponent(projectId)}/stages/${encodeURIComponent(stage)}/validate`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
   },
 
   getDiagnosticsExportUrl(): string {

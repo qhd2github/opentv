@@ -58,6 +58,7 @@ import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
 import { OpenSkydiveSettingsSection } from './OpenSkydiveSettingsSection';
+import { ProductionBackendSettingsSection } from './ProductionBackendSettingsSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
@@ -213,6 +214,9 @@ export function SettingsCenter() {
   const renderMainContent = () => {
     if (section === 'providers') {
       return <ModelProvidersSection />;
+    }
+    if (section === 'production') {
+      return <ProductionBackendSettingsSection />;
     }
     if (section === 'local-h3') {
       return (

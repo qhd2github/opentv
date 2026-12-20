@@ -155,6 +155,10 @@ import { currentTextTarget } from './agents/text-target.ts';
 import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import { SkillStore, SkillStoreError, type SkillStoreOptions } from './skills/store.ts';
+import { ProductionBackendError } from './production/backend.ts';
+import { createProductionRegistry, type ProductionRegistry } from './production/registry.ts';
+import { ProductionService } from './production/service.ts';
+import { isProductionStage } from '../shared/production.ts';
 import {
   ALLOWED_SKILL_TEXT_EXTENSIONS,
   isSkillCategory,
@@ -230,6 +234,8 @@ export interface ServerOptions {
   tracking?: OpenTvTrackerOptions;
   skills?: SkillStoreOptions;
   skillStore?: SkillStore;
+  productionRegistry?: ProductionRegistry;
+  productionShuohaoSkillsRoot?: string;
 }
 
 export interface OpenTvServerHandle {
@@ -242,6 +248,7 @@ export interface OpenTvServerHandle {
   store: ProjectStore;
   templateStore: TemplateStore;
   skillStore: SkillStore;
+  production: ProductionService;
   providers: ProviderService;
   executor: WorkflowExecutor;
   agentRuntime: AgentRuntime;
@@ -341,6 +348,12 @@ export async function createServer(
     watcher.markInternalWrite(projectId);
   };
   const providers = options.configPath ? new ProviderService(options.configPath) : getProviderService();
+  const production = new ProductionService(store, {
+    settingsPath: path.join(path.dirname(providers.configPath), 'production-settings.json'),
+    registry: options.productionRegistry ?? createProductionRegistry(
+      options.productionShuohaoSkillsRoot ? { shuohaoSkillsRoot: options.productionShuohaoSkillsRoot } : {},
+    ),
+  });
 
   let initialPolicy: Promise<void> | undefined;
   const autoDetect = () => !initialPolicy && config().killSwitches?.localAgentsAutoDetect !== false;
@@ -3419,6 +3432,84 @@ export async function createServer(
     return c.json({ ok: true });
   });
 
+  // ==================== PRE-PRODUCTION BACKENDS ====================
+
+  const productionError = (c: Context, error: unknown): Response => {
+    if (error instanceof ProductionBackendError) {
+      return c.json({ error: error.message, code: error.code }, error.statusCode as 400);
+    }
+    throw error;
+  };
+
+  api.get('/production/overview', async (c) => {
+    const projectId = c.req.query('projectId')?.trim() || undefined;
+    if (projectId && !canReadProject(c, projectId)) return c.notFound();
+    try {
+      return c.json(await production.overview(projectId));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.put('/production/settings/global', async (c) => {
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch (error) {
+      console.warn('[OpenTV] Invalid production settings JSON:', error instanceof Error ? error.message : error);
+      return c.json({ error: 'Invalid production settings request.', code: 'PRODUCTION_SETTINGS_INVALID' }, 400);
+    }
+    try {
+      await production.updateGlobalSettings(raw);
+      return c.json(await production.overview());
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.put('/production/projects/:id/settings', async (c) => {
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch (error) {
+      console.warn('[OpenTV] Invalid production settings JSON:', error instanceof Error ? error.message : error);
+      return c.json({ error: 'Invalid production settings request.', code: 'PRODUCTION_SETTINGS_INVALID' }, 400);
+    }
+    const projectId = c.req.param('id');
+    try {
+      await production.updateProjectSettings(projectId, raw);
+      return c.json(await production.overview(projectId));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.post('/production/projects/:id/stages/:stage/validate', async (c) => {
+    const stage = c.req.param('stage');
+    if (!isProductionStage(stage)) {
+      return c.json({ error: 'Unknown production stage.', code: 'PRODUCTION_STAGE_INVALID' }, 400);
+    }
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch (error) {
+      console.warn('[OpenTV] Invalid production artifact JSON:', error instanceof Error ? error.message : error);
+      return c.json({ error: 'Invalid production validation request.', code: 'PRODUCTION_ARTIFACT_REQUIRED' }, 400);
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'Invalid production validation request.', code: 'PRODUCTION_ARTIFACT_REQUIRED' }, 400);
+    }
+    try {
+      return c.json(await production.validateArtifact(c.req.param('id'), stage, raw as {
+        artifact: unknown;
+        inputs?: Record<string, unknown>;
+        sourceText?: string;
+      }));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
   api.get('/mcp/config', async (c) => {
     if (shouldWriteRuntimeState) await initialPolicy;
     await (mcpToken ? startupMcpReady : waitForStartupMcpReady(startupMcpReady));
@@ -3878,6 +3969,7 @@ export async function createServer(
     store,
     templateStore,
     skillStore,
+    production,
     providers,
     executor,
     agentRuntime,

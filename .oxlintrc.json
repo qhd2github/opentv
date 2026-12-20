@@ -10,6 +10,7 @@
     "**/dist/**",
     "**/build/**",
     "**/vendor/**",
+    "production-backends/**",
     "web/src/i18n/**",
     "desktop/scripts/**/*.cjs",
     "desktop/scripts/**/*.sh"

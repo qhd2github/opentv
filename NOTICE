@@ -16,6 +16,12 @@ The signed configuration reader includes the canonical JSON serializer and
 adapts the verifier and store from OpenMotion (Apache-2.0):
   - https://github.com/nexu-io/openmotion/tree/77490055247ea9da97e675603e7ab4223aaab595/packages/signed-config
 
+The optional shuohao-skills pre-production backend vendors an unmodified
+snapshot of the upstream skill bundle (Apache-2.0), pinned to commit
+d40251d278d60b0e88c812685fb005e835334125:
+  - https://github.com/eternityspring/shuohao-skills
+  - License and notice: app-server/production-backends/shuohao/{LICENSE,NOTICE}
+
 ================================================================================
 Third-Party Dependencies Summary
 ================================================================================

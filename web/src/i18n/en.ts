@@ -7,6 +7,7 @@ import { enEditorSave } from './editor-save.ts';
 import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
+import { enProduction } from './production.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
@@ -786,5 +787,5 @@ export const en = {
       VIDEO_FAILED: 'The shot video failed to generate',
     },
   },
-  voiceCompanion: voiceCompanionEn, openskydive: openskydiveEn, telemetry: enTelemetry,
+  voiceCompanion: voiceCompanionEn, openskydive: openskydiveEn, telemetry: enTelemetry, production: enProduction,
 } as const;

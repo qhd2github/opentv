@@ -132,6 +132,7 @@ export type SettingsSection =
   | 'local-h3'
   | 'openskydive'
   | 'defaults'
+  | 'production'
   | 'local'
   | 'mcp'
   | 'general'
@@ -160,6 +161,9 @@ export function normalizeSettingsSection(section?: string): SettingsSection {
     case 'defaults':
     case 'default-models':
       return 'defaults';
+    case 'production':
+    case 'production-backends':
+      return 'production';
     case 'local':
     case 'agents':
       return 'local';

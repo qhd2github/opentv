@@ -5,6 +5,7 @@ import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
 import { SettingsSearch } from './SettingsSearch';
 import RiComputerLine from 'open-design-ui/icons/computer-line';
 import RiEqualizerLine from 'open-design-ui/icons/equalizer-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiInformationLine from 'open-design-ui/icons/information-line';
 import RiMicLine from 'open-design-ui/icons/mic-line';
 import RiPaletteLine from 'open-design-ui/icons/palette-line';
@@ -48,6 +49,7 @@ const NAV_GROUPS: NavGroupDef[] = [
       { id: 'local-h3', testId: 'settings-nav-local-h3', icon: RiSlideshow3Line },
       { id: 'openskydive', testId: 'settings-nav-openskydive', icon: RiMicLine },
       { id: 'defaults', testId: 'settings-nav-defaults', icon: RiStackLine },
+      { id: 'production', testId: 'settings-nav-production', icon: RiFilmLine },
       { id: 'local', testId: 'settings-nav-agents', icon: RiComputerLine },
       { id: 'mcp', testId: 'settings-nav-mcp', icon: RiPlugLine },
     ],

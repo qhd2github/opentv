@@ -35,6 +35,9 @@ extraResources:
     to: app-server
   - from: ../skills
     to: app-server/skills
+  - from: ../production-backends
+    to: app-server/production-backends
+    filter: ["**/*", "!CHANGELOG.md"]
   - from: ../scripts/local-h3
     to: app-server/scripts/local-h3
     filter: [doctor-h3.mjs, display.mjs, fl2va.json, tela-probe.mjs, weights.mjs]
