@@ -16,6 +16,8 @@ import {
   type ProductionEffectiveSource,
   type ProductionEffectiveStage,
   type ProductionOverview,
+  type ProductionProgressOverview,
+  type ProductionProgressStage,
   type ProductionRunRecord,
   type ProductionSelection,
   type ProductionSettingsRecord,
@@ -483,5 +485,63 @@ export class ProductionService {
     const runRecord: ProductionRunRecord = { schemaVersion: 1, createdAt: validatedAt, ...result };
     await writeJsonAtomic(path.join(productionDir, 'runs', `${runId}.json`), runRecord);
     return result;
+  }
+
+  /** Lightweight live progress read model for the Agent panel. It only
+   * aggregates accepted artifacts and canvas node states; no prompts or
+   * artifact payloads are sent to the browser. */
+  async getProgressOverview(projectId: string): Promise<ProductionProgressOverview> {
+    const project = await this.store.getProject(projectId);
+    const global = await this.getGlobalSettings();
+    const projectSettings = normalizedRecord(await readJsonOrNull(this.getProjectSettingsPath(project.rootDir))) ?? emptyRecord();
+    const textStages = PRODUCTION_STAGES.filter((stage) => stage !== 'character-refs');
+    const usesShuohao = textStages.every((stage) => {
+      const resolved = this.resolveStage(stage, global, projectSettings);
+      return resolved.backendId === 'shuohao' && resolved.available;
+    });
+    const stages: ProductionProgressStage[] = [];
+    if (usesShuohao) {
+      for (const stage of textStages) {
+        let latest: ProductionArtifactRecord | null = null;
+        const dir = path.join(project.rootDir, 'production', 'artifacts', stage);
+        let names: string[] = [];
+        try {
+          names = (await readdir(dir)).filter((name) => name.endsWith('.json'));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+        }
+        for (const name of names) {
+          try {
+            const record = JSON.parse(await readFile(path.join(dir, name), 'utf8')) as ProductionArtifactRecord;
+            if (record.schemaVersion !== 1 || record.stage !== stage || !record.validation?.passed) continue;
+            if (!latest || Date.parse(record.createdAt) > Date.parse(latest.createdAt)) latest = record;
+          } catch (error) {
+            console.warn('[OpenTV] Ignoring unreadable production progress artifact:', error instanceof Error ? error.message : error);
+          }
+        }
+        stages.push({
+          stage,
+          accepted: Boolean(latest),
+          ...(latest ? { artifactId: latest.id, acceptedAt: latest.createdAt } : {}),
+        });
+      }
+    }
+    let canvas = { total: 0, pending: 0, running: 0, completed: 0, failed: 0 };
+    if (usesShuohao) {
+      try {
+        const document = await this.store.getCanvas(project.id);
+        for (const node of document.nodes) {
+          const status = (node.data as { status?: unknown } | undefined)?.status;
+          canvas.total += 1;
+          if (status === 'running' || status === 'queued' || status === 'starting') canvas.running += 1;
+          else if (status === 'completed' || status === 'success') canvas.completed += 1;
+          else if (status === 'error' || status === 'failed') canvas.failed += 1;
+          else canvas.pending += 1;
+        }
+      } catch (error) {
+        console.warn('[OpenTV] Failed to read canvas progress:', error instanceof Error ? error.message : error);
+      }
+    }
+    return { projectId, usesShuohao, stages, canvas, updatedAt: new Date().toISOString() };
   }
 }

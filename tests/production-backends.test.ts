@@ -69,6 +69,31 @@ describe('OpenTV production backend contract and switching', () => {
     assert.ok(overview.effective.every((item) => item.backendId === 'shuohao' && item.source === 'builtin-default'));
   });
 
+  it('reports concrete live production progress from accepted artifacts and pending canvas node states', async () => {
+    const { store, project, service } = await makeService();
+    const before = await service.getProgressOverview(project.id);
+    assert.equal(before.usesShuohao, true);
+    assert.deepEqual(before.stages.map((item) => item.stage), ['outline', 'characters', 'art', 'script', 'staging', 'storyboard']);
+    assert.equal(before.stages.some((item) => item.accepted), false);
+    assert.equal(before.canvas.total, 0);
+
+    const outline = JSON.parse(await readFile(path.join(SHUOHAO_ROOT, 'novel-outline', 'examples', '渡口-outline.json'), 'utf8')) as Record<string, unknown>;
+    const accepted = await service.validateArtifact(project.id, 'outline', { artifact: outline });
+    assert.equal(accepted.ok, true);
+    const canvas = await store.getCanvas(project.id);
+    await store.updateCanvas(project.id, canvas.id, { nodes: [
+      { id: 'script-main', type: 'script', position: { x: 0, y: 0 }, data: { status: 'idle' } },
+      { id: 'shot1-img', type: 'image', position: { x: 0, y: 100 }, data: { status: 'completed' } },
+      { id: 'shot1-vid', type: 'video', position: { x: 200, y: 100 }, data: { status: 'running' } },
+      { id: 'shot1-audio', type: 'audio', position: { x: 200, y: 200 }, data: { status: 'error' } },
+    ] });
+    const after = await service.getProgressOverview(project.id);
+    assert.equal(after.stages.find((item) => item.stage === 'outline')?.accepted, true);
+    assert.equal(after.stages.find((item) => item.stage === 'outline')?.artifactId, accepted.artifactId);
+    assert.equal(after.stages.find((item) => item.stage === 'characters')?.accepted, false);
+    assert.deepEqual(after.canvas, { total: 4, pending: 1, running: 1, completed: 1, failed: 1 });
+  });
+
   it('resolves project stage > project default > global stage > global default and persists it', async () => {
     const { root, store, project, registry, service } = await makeService();
     const alternate: ProductionBackend = {

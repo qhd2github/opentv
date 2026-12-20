@@ -54,6 +54,7 @@ import type { OpenTvHookId } from '@shared/tracking-config';
 import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
   ProductionOverview,
+  ProductionProgressOverview,
   ProductionSelection,
   ProductionStage,
   ProductionValidationRequest,
@@ -1005,6 +1006,10 @@ export const api = {
   async getProductionOverview(projectId?: string): Promise<ProductionOverview> {
     const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
     return request<ProductionOverview>(`/production/overview${query}`);
+  },
+
+  async getProductionProgress(projectId: string): Promise<ProductionProgressOverview> {
+    return request<ProductionProgressOverview>(`/production/projects/${encodeURIComponent(projectId)}/progress`);
   },
 
   async updateProductionGlobalSettings(selection: ProductionSelection): Promise<ProductionOverview> {

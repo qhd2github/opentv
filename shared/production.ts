@@ -124,6 +124,29 @@ export interface ProductionArtifactRecord {
   };
 }
 
+export interface ProductionProgressStage {
+  stage: ProductionStage;
+  accepted: boolean;
+  artifactId?: string;
+  acceptedAt?: string;
+}
+
+export interface ProductionCanvasProgress {
+  total: number;
+  pending: number;
+  running: number;
+  completed: number;
+  failed: number;
+}
+
+export interface ProductionProgressOverview {
+  projectId: string;
+  usesShuohao: boolean;
+  stages: ProductionProgressStage[];
+  canvas: ProductionCanvasProgress;
+  updatedAt: string;
+}
+
 export interface ProductionRunRecord extends ProductionValidationResult {
   schemaVersion: 1;
   createdAt: string;

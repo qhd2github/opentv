@@ -3452,6 +3452,16 @@ export async function createServer(
     }
   });
 
+  api.get('/production/projects/:id/progress', async (c) => {
+    const projectId = c.req.param('id');
+    if (!canReadProject(c, projectId)) return c.notFound();
+    try {
+      return c.json(await production.getProgressOverview(projectId));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
   api.put('/production/settings/global', async (c) => {
     let raw: unknown;
     try {

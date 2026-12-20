@@ -1,0 +1,83 @@
+.otv-production-progress {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  margin: var(--od-space-8) var(--od-space-12) 0;
+  padding: var(--od-space-10) var(--od-space-12);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  color: var(--otv-text-1);
+}
+.otv-production-progress-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-4) var(--od-space-8);
+  font-size: var(--od-text-xs);
+}
+.otv-production-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  flex: 1;
+  font-weight: 650;
+  color: var(--otv-text-1);
+}
+.otv-production-progress-count,
+.otv-production-progress-elapsed {
+  color: var(--otv-description);
+  font-variant-numeric: tabular-nums;
+}
+.otv-production-progress-now {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--od-space-4) var(--od-space-6);
+  font-size: var(--od-text-xs);
+  line-height: 1.45;
+}
+.otv-production-progress-now-label { color: var(--otv-description); }
+.otv-production-progress-now strong { color: var(--otv-accent-text); font-size: var(--od-text-sm); }
+.otv-production-progress-activity {
+  flex-basis: 100%;
+  color: var(--otv-text-2);
+}
+.otv-production-progress-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--od-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.otv-production-progress-stage {
+  overflow: hidden;
+  padding: var(--od-space-2) var(--od-space-6);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-sm);
+  color: var(--otv-description);
+  background: var(--otv-inset);
+  font-size: var(--od-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.otv-production-progress-stage[data-state='done'] {
+  border-color: var(--otv-success);
+  color: var(--otv-success);
+}
+.otv-production-progress-stage[data-state='current'] {
+  border-color: var(--otv-accent);
+  color: var(--otv-accent-text);
+  background: var(--otv-accent-soft);
+  font-weight: 600;
+}
+.otv-production-progress-canvas {
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 360px) {
+  .otv-production-progress-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

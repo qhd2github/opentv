@@ -96,6 +96,7 @@ import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
+import { ProductionLiveProgress } from './ProductionLiveProgress';
 import agentPanelCss from './agent-panel.css?inline';
 import slashSkillsCss from '../home/slash-skills.css?inline';
 
@@ -1534,6 +1535,16 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           />
         )}
       </div>
+
+      {activeSession && (isRunning || activeSession.state === 'waiting' || activeSession.messages.length > 0) && (
+        <ProductionLiveProgress
+          projectId={activeProjectId}
+          sessionId={activeSession.id}
+          active={isRunning || activeSession.state === 'waiting'}
+          activity={activeSession.turnActivity}
+          sessionCreatedAt={activeSession.createdAt}
+        />
+      )}
 
       {currentAgentId === 'opentv-native' && accountStatus?.reauthRequired && (
         <Button variant="secondary" size="sm" onClick={() => openModal('settings', 'account')}>
