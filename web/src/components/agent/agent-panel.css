@@ -3950,3 +3950,101 @@
   justify-content: flex-end;
   gap: var(--od-space-4);
 }
+
+/* One-stage launchers for the selected pre-production backend. They only
+   fill the composer; the user still reviews and sends each explicit command. */
+.otv-production-shortcuts {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  margin-bottom: var(--od-space-8);
+  padding: var(--od-space-10);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--od-radius-lg);
+  background: var(--otv-surface-1);
+}
+.otv-production-shortcuts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--od-space-2) var(--od-space-8);
+}
+.otv-production-shortcuts-title {
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+}
+.otv-production-shortcuts-hint,
+.otv-production-shortcuts-disabled {
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  line-height: 1.45;
+}
+.otv-production-shortcuts-disabled {
+  flex-basis: 100%;
+  color: var(--otv-warning, var(--otv-description));
+}
+.otv-production-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--od-space-6);
+}
+.otv-production-shortcut {
+  appearance: none;
+  height: auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--od-space-2);
+  padding: var(--od-space-6) var(--od-space-8);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-composer-bg);
+  color: var(--otv-text-1);
+  font: inherit;
+  white-space: normal;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.otv-production-shortcut:hover:not(:disabled) {
+  border-color: var(--otv-focus);
+  background: var(--otv-surface-2);
+}
+.otv-production-shortcut:focus-visible {
+  outline: 2px solid var(--otv-focus);
+  outline-offset: 1px;
+}
+.otv-production-shortcut:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.otv-production-shortcut-step {
+  color: var(--otv-accent, var(--otv-text-2));
+  font-size: var(--od-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.otv-production-shortcut-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--od-text-xs);
+  font-weight: 500;
+}
+.otv-production-shortcut-command {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+}
+@media (max-width: 380px) {
+  .otv-production-shortcuts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
