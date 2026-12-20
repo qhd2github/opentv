@@ -258,11 +258,23 @@ export class ProductionService {
    * skill files. Missing prerequisites are included; accepted upstream
    * artifacts are referenced instead of regenerating them.
    */
-  async buildAgentContext(projectId: string, messageText: string): Promise<ProductionAgentContext | null> {
-    const explicitCommand = hasExplicitProductionCommand(messageText);
-    const mentionsBackend = isProductionBlueprintRequest(messageText);
-    const creativeRequest = isProductionCreativeRequest(messageText);
-    const statusQuestion = isProductionStatusQuestion(messageText);
+  async buildAgentContext(
+    projectId: string,
+    messageText: string,
+    previousUserMessages: readonly string[] = [],
+  ): Promise<ProductionAgentContext | null> {
+    // A click or quick "继续" turn carries no intent by itself. Inherit the
+    // nearest previous real user request so it is still routed through the
+    // selected engine instead of falling back to the generic Agent pipeline.
+    const isContinuation = /^\s*(?:请)?(?:继续|接着|往下|continue\b|go on\b|proceed\b)/iu.test(messageText);
+    const inherited = isContinuation
+      ? [...previousUserMessages].reverse().find((text) => text.trim() && !/^\s*(?:请)?(?:继续|接着|往下|continue\b|go on\b|proceed\b)/iu.test(text))
+      : undefined;
+    const routingText = inherited ?? messageText;
+    const explicitCommand = hasExplicitProductionCommand(routingText);
+    const mentionsBackend = isProductionBlueprintRequest(routingText);
+    const creativeRequest = isProductionCreativeRequest(routingText);
+    const statusQuestion = isProductionStatusQuestion(routingText);
     if (statusQuestion && !explicitCommand) return null;
     if (!explicitCommand && !mentionsBackend && !creativeRequest) return null;
     const project = await this.store.getProject(projectId);
@@ -280,7 +292,7 @@ export class ProductionService {
     const blueprint = !explicitCommand && (mentionsBackend || (configuredShuohaoDefault && creativeRequest));
     const requested = blueprint
       ? textStages
-      : productionStagesFromRequest(messageText).filter((stage) => stage !== 'character-refs');
+      : productionStagesFromRequest(routingText).filter((stage) => stage !== 'character-refs');
     if (!requested.length) return null;
     const selected = new Set<ProductionStage>(requested);
     const accepted = new Map<ProductionStage, { record: ProductionArtifactRecord; backendId: string; path: string }>();

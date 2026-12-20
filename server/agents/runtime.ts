@@ -4821,8 +4821,12 @@ ${choiceHint}
             .buildMountedSkillsContext([], input.content)
             .catch(() => ({ skills: [], promptBlock: '', enforcePlanOnly: false }));
     const project = await this.projectStore.getProject(projectId);
+    const previousUserMessages = session.messages
+      .filter((message) => message.role === 'user' && message.id !== userMsg.id)
+      .slice(-4)
+      .map((message) => message.content);
     const productionContext = !session.textOnly && this.production
-      ? await this.production.buildAgentContext(projectId, input.content).catch((error: unknown) => {
+      ? await this.production.buildAgentContext(projectId, input.content, previousUserMessages).catch((error: unknown) => {
         console.warn('[OpenTV] Failed to prepare production backend guidance:', error instanceof Error ? error.message : error);
         return null;
       })

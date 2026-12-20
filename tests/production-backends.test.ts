@@ -347,6 +347,16 @@ describe('OpenTV production backend contract and switching', () => {
     assert.deepEqual(explicit.stages, ['outline']);
     assert.equal(explicit.executionMode, undefined);
     assert.doesNotMatch(explicit.prompt, /<production_blueprint/);
+
+    const continued = await service.buildAgentContext(
+      project.id,
+      '继续完成刚才的任务',
+      ['用掩耳盗铃改编一个故事'],
+    );
+    assert.ok(continued, 'a continuation must inherit the previous creative request');
+    assert.deepEqual(continued.stages, ['outline', 'characters', 'art', 'script', 'staging', 'storyboard']);
+    assert.equal(continued.executionMode, 'canvas-only');
+    assert.match(continued.prompt, /<production_blueprint mode="canvas-only">/);
   });
 
   it('reuses accepted shuohao prerequisites instead of re-mounting them and points at their envelopes', async () => {
@@ -436,10 +446,15 @@ describe('OpenTV production backend contract and switching', () => {
     assert.match(requests[0]!, /DO NOT call run_node/);
     assert.match(requests[0]!, /opentv_production_validate_artifact/);
 
+    await runtime.sendMessage(project.id, session.id, { content: '继续完成刚才的任务' });
+    assert.equal(requests.length, 2);
+    assert.match(requests[1]!, /&lt;production_blueprint mode="canvas-only"&gt;/);
+    assert.match(requests[1]!, /&lt;production_skill stage="storyboard"/);
+
     const questionSession = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
     await runtime.sendMessage(project.id, questionSession.id, { content: '检查下目前生成的分镜有用到新的skill吗' });
-    assert.equal(requests.length, 2);
-    assert.doesNotMatch(requests[1]!, /&lt;production_backend/);
-    assert.doesNotMatch(requests[1]!, /opentv_production_validate_artifact/);
+    assert.equal(requests.length, 3);
+    assert.doesNotMatch(requests[2]!, /&lt;production_backend/);
+    assert.doesNotMatch(requests[2]!, /opentv_production_validate_artifact/);
   });
 });

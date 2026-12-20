@@ -49,6 +49,8 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 
 也可以不提 shuohao，只要项目生效引擎已经是 shuohao，例如“把这个故事改编成古风喜剧短剧”。两种写法都会加载 shuohao 六阶段 Skill，产出并校验六个 artifact，然后只搭建待执行画布。
 
+如果用户紧接着回复“继续”“继续完成刚才的任务”等续写指令，而没有提出新意图，运行时会向上继承最近一条真实用户请求，仍然走相同的 shuohao 蓝图和 `canvas-only` 边界，不会因为续写文案本身没有阶段词而退回通用 Agent 并开始生成。
+
 高级用法：显式命令 `/novel-outline`、`/novel-characters`、`/novel-art`、`/novel-script`、`/novel-staging`、`/novel-storyboard` 才按单阶段/指定阶段运行，并自动补齐缺失前置阶段；该路径不启用全量画布蓝图协议，仍可使用单阶段审校。
 
 ## 存储
