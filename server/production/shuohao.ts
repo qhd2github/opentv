@@ -123,6 +123,17 @@ export function createShuohaoBackend(options: { skillsRoot?: string } = {}): Pro
         '5. In the final response, tell the user the stage artifactId(s), backend/version, and validation result. These accepted artifacts are the provenance for this generation.',
         '</production_backend>',
       ];
+      if (input.blueprint) {
+        rows.push(
+          '<production_blueprint mode="canvas-only">',
+          'This is the one-prompt full pre-production workflow selected by the project production engine. Execute ALL six stages listed above in dependency order within this turn; do not ask the user to manually continue each stage.',
+          'After every artifact has passed opentv_production_validate_artifact, build the complete pending canvas blueprint for the whole production: script/document nodes, character turnaround reference nodes, scene and prop reference nodes, one keyframe image node per storyboard cut with its validated frame prompt and reference wiring, video nodes per storyboard shot or segment with its validated video prompt, grouped dialogue TTS nodes, BGM and SFX nodes, and one final editor node wired from all video/audio nodes.',
+          'Use the available model catalog and existing workspace tools to bind compatible models, aspect ratio, resolution, reference images and node parameters, but leave every generation node idle/pending for the user to inspect and edit. Add the blueprint alongside existing user nodes; do not delete user work.',
+          'MANDATORY STOP BOUNDARY: DO NOT call run_node, opentv_run_node, run_workflow, opentv_run_workflow, any media generation API, or any other paid/consuming execution. This turn is canvas-only and OpenTV enforces that boundary. Do not generate images, audio or video; the user will review and execute from the canvas afterwards.',
+          'In the final response report all artifactIds plus the number and kinds of pending canvas nodes you created.',
+          '</production_blueprint>',
+        );
+      }
       for (const stage of stages) {
         const skillDir = path.join(skillsRoot, SKILL_DIRS[stage]);
         const instructions = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');

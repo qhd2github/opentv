@@ -5,6 +5,10 @@ import path from 'node:path';
 import {
   PRODUCTION_STAGES,
   PRODUCTION_STAGE_PREREQUISITES,
+  hasExplicitProductionCommand,
+  isProductionBlueprintRequest,
+  isProductionCreativeRequest,
+  isProductionStatusQuestion,
   isProductionStage,
   productionStagesFromRequest,
   type ProductionArtifactRecord,
@@ -33,6 +37,7 @@ export interface ProductionAgentContext {
   backendIds: string[];
   stages: ProductionStage[];
   prompt: string;
+  executionMode?: 'canvas-only';
 }
 
 function emptyRecord(): ProductionSettingsRecord {
@@ -254,12 +259,29 @@ export class ProductionService {
    * artifacts are referenced instead of regenerating them.
    */
   async buildAgentContext(projectId: string, messageText: string): Promise<ProductionAgentContext | null> {
-    const requested = productionStagesFromRequest(messageText).filter((stage) => stage !== 'character-refs');
-    if (!requested.length) return null;
+    const explicitCommand = hasExplicitProductionCommand(messageText);
+    const mentionsBackend = isProductionBlueprintRequest(messageText);
+    const creativeRequest = isProductionCreativeRequest(messageText);
+    const statusQuestion = isProductionStatusQuestion(messageText);
+    if (statusQuestion && !explicitCommand) return null;
+    if (!explicitCommand && !mentionsBackend && !creativeRequest) return null;
     const project = await this.store.getProject(projectId);
     const global = await this.getGlobalSettings();
     const projectSettings = normalizedRecord(await readJsonOrNull(this.getProjectSettingsPath(project.rootDir))) ?? emptyRecord();
     const effective = (stage: ProductionStage) => this.resolveStage(stage, global, projectSettings);
+    const textStages = PRODUCTION_STAGES.filter((stage) => stage !== 'character-refs');
+    // Selecting shuohao as the project's real default applies to every
+    // pre-production text stage. Ordinary creative requests then get the full
+    // pipeline and a pending-only canvas blueprint without needing magic words.
+    const configuredShuohaoDefault = textStages.every((stage) => {
+      const resolved = effective(stage);
+      return resolved.backendId === 'shuohao' && resolved.available;
+    });
+    const blueprint = !explicitCommand && (mentionsBackend || (configuredShuohaoDefault && creativeRequest));
+    const requested = blueprint
+      ? textStages
+      : productionStagesFromRequest(messageText).filter((stage) => stage !== 'character-refs');
+    if (!requested.length) return null;
     const selected = new Set<ProductionStage>(requested);
     const accepted = new Map<ProductionStage, { record: ProductionArtifactRecord; backendId: string; path: string }>();
     const expanded = new Set<ProductionStage>();
@@ -323,11 +345,16 @@ export class ProductionService {
           artifactId: item.record.id,
           path: item.path.replaceAll('\\', '/'),
         }));
-      prompts.push(await backend.buildAgentPrompt({ stages, acceptedArtifacts }));
+      prompts.push(await backend.buildAgentPrompt({ stages, acceptedArtifacts, blueprint }));
       activeBackendIds.push(backendId);
     }
     return prompts.length
-      ? { backendIds: activeBackendIds, stages: PRODUCTION_STAGES.filter((stage) => selected.has(stage)), prompt: prompts.join('\n\n') }
+      ? {
+          backendIds: activeBackendIds,
+          stages: PRODUCTION_STAGES.filter((stage) => selected.has(stage)),
+          prompt: prompts.join('\n\n'),
+          ...(blueprint ? { executionMode: 'canvas-only' as const } : {}),
+        }
       : null;
   }
 

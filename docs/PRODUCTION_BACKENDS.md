@@ -16,7 +16,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
   2. 项目默认与项目按阶段覆盖。
 - **设置入口**：`设置 → 制作引擎`（`/settings/production`）。
 - **校验与存证**：每次校验写运行记录；只有后端真正通过的产物才进入项目 `production/artifacts/<stage>/`，带后端版本、上游 revision、validator exit code、输出和内容 SHA-256。
-- **Agent 生成链路**：下一轮明确要求生成或重写前期阶段时，OpenTV 按项目当前生效后端挂载对应阶段的真实 `SKILL.md` 与资源路径，不再是“设置只保存、不生效”。
+- **Agent 生成链路**：当六个文字前期阶段的当前生效后端均为 shuohao 时，普通的前期创作提示默认一次走完全部阶段并搭建待执行画布；显式 `/novel-*` 命令仍可单独运行一个阶段。每条路径都按项目当前生效后端挂载真实 `SKILL.md` 与资源路径，不再是“设置只保存、不生效”。
 
 ## 选择优先级
 
@@ -33,22 +33,23 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 
 ## Agent 如何真正使用所选后端
 
-当用户在 Agent 对话中提出生成或重写请求，并点到某个前期阶段时，运行时按以下流程执行：
+**默认一句话流程**：项目默认或全局默认选择 shuohao（且六个文字前期阶段没有改选其他后端）时，直接给一个普通创作提示即可，不需要写阶段名或命令。运行时按以下流程执行：
 
-1. 从文案识别阶段意图（如“改编成剧本，并拆解分镜” → `script` + `storyboard`）；状态/检查类问题不触发。也可使用显式命令 `/novel-outline`、`/novel-script`、`/novel-storyboard` 等。
-2. 解析每个阶段的项目生效后端。缺少前置阶段时补上：`storyboard → script → outline`；`characters/art → outline`；`staging → script`。
-3. 若上游已有同后端的已采纳 artifact，则直接把它作为输入，不再重复挂载；否则把前置阶段一起挂载。
-4. 调用适配器的 `buildAgentPrompt`，把真实 `SKILL.md` 全文、`skillDir`、已采纳 artifact 路径与强制验证协议写入该回合的 `mounted_skills`。`{baseDir}` 解析为实际目录。
-5. Agent 调用共享 MCP 工具 `opentv_production_validate_artifact`（Studio 内嵌 Pi、DSH 以及其他连接 OpenTV MCP 的本地 Agent 都可用）。工具内部强制走当前项目生效后端，模型不能在调用里伪造后端。
-6. 失败时返回 `ok:false` 和真实 validator 输出，要求 Agent 修正并重试；只有 `ok:true` 才得到 `artifactId`。最终回答必须报告 artifactId/版本，画布节点再以通过校验的 artifact 为准生成。
+1. 对普通创作请求（如“根据这个故事改编成喜剧 3D 动漫”或“用 shuohao 生成所有待执行画布项目”）挂载完整六阶段：`outline → characters → art → script → staging → storyboard`；状态/检查类问题不触发。
+2. 把真实 `SKILL.md` 全文、`skillDir`、可用上游 artifact 路径、强制验证协议和 `production_blueprint` 协议写入该回合的 `mounted_skills`。完整提示明确要求六个阶段都校验通过后，搭建整套待执行画布：剧本/文档、角色三视图、场景/道具参考、每镜关键帧、视频、配音/BGM/音效、最终剪辑节点与连线。
+3. **该回合强制为 `canvas-only`**：只允许校验 artifact 和编辑画布，禁止 `run_node`、`run_workflow` 或其他媒体生成。所以节点只进入空闲/待执行状态，之后由用户在画布上检查和修改。
+4. Agent 调用共享 MCP 工具 `opentv_production_validate_artifact`（Studio 内嵌 Pi、DSH 以及其他连接 OpenTV MCP 的本地 Agent 都可用）。工具内部强制走当前项目生效后端，模型不能在调用里伪造后端。
+5. 失败时返回 `ok:false` 和真实 validator 输出，要求 Agent 修正并重试；只有 `ok:true` 才得到 `artifactId`。最终回答必须报告 artifactId/版本。
 
 示例：
 
 ```text
-帮我根据这篇小说改编成剧本，并拆解分镜
+用 shuohao 把下面这部小说做成短剧，并生成所有待执行画布项目；先不要运行生成。
 ```
 
-会自动挂载 `shuohao` 的 `novel-outline`、`novel-script`、`novel-storyboard`，产出并校验 `production/artifacts/outline|script|storyboard/`。下一次当 outline 和 script 已被采纳后再说“重新生成分镜”，只挂载 `novel-storyboard`，并引用已有 script artifact 作为输入。
+也可以不提 shuohao，只要项目生效引擎已经是 shuohao，例如“把这个故事改编成古风喜剧短剧”。两种写法都会加载 shuohao 六阶段 Skill，产出并校验六个 artifact，然后只搭建待执行画布。
+
+高级用法：显式命令 `/novel-outline`、`/novel-characters`、`/novel-art`、`/novel-script`、`/novel-staging`、`/novel-storyboard` 才按单阶段/指定阶段运行，并自动补齐缺失前置阶段；该路径不启用全量画布蓝图协议，仍可使用单阶段审校。
 
 ## 存储
 
@@ -103,7 +104,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 ## 当前 MVP 边界
 
 - 文字创作仍由具备推理能力的 Agent 按 `SKILL.md` 完成；OpenTV 不把整套 Skill 塞进通用提示词市场。
-- 本版已接入 Agent 生成链路：按阶段挂载真实 Skill、用 MCP 工具强制校验并存证。Agent 在校验通过后继续用 OpenTV 工具搭建节点；独立的确定性“无 Agent 自动六阶段/自动画布编译”仍属于后续编排层。
+- 本版已接入 Agent 生成链路：按阶段挂载真实 Skill、用 MCP 工具强制校验并存证，并支持默认一句话完成六阶段及待执行画布蓝图。编排仍由 Agent 执行，不是无模型的确定性编译；`canvas-only` 是服务端强制边界，不依赖模型自觉。
 - `character-refs` 是多文件资产与图片生成流程，尚无单一 JSON 校验器；本版不会伪造校验成功，调用会收到 `PRODUCTION_OPERATION_UNSUPPORTED`。
 
 ## 验证

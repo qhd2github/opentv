@@ -306,10 +306,12 @@ describe('OpenTV production backend contract and switching', () => {
     assert.deepEqual(productionStagesFromRequest('write a screenplay and design the art bible'), ['art', 'script']);
     assert.equal(await service.buildAgentContext(project.id, '你好'), null);
 
-    const context = await service.buildAgentContext(project.id, '帮我根据故事改编成剧本，并拆解分镜');
+    const context = await service.buildAgentContext(project.id, '/novel-script /novel-storyboard');
     assert.ok(context);
     assert.deepEqual(context.backendIds, ['shuohao']);
     assert.deepEqual(context.stages, ['outline', 'script', 'storyboard']);
+    assert.equal(context.executionMode, undefined);
+    assert.doesNotMatch(context.prompt, /<production_blueprint/);
     assert.match(context.prompt, /opentv_production_validate_artifact/);
     assert.match(context.prompt, /<production_skill stage="outline" skillDir="[^"]*novel-outline">/);
     assert.match(context.prompt, /<production_skill stage="script" skillDir="[^"]*novel-script">/);
@@ -318,6 +320,33 @@ describe('OpenTV production backend contract and switching', () => {
     assert.match(context.prompt, /Do not present a stage as validated|Do not skip validation/i);
     assert.match(context.prompt, new RegExp(SHUOHAO_SOURCE_REVISION));
     assert.ok(context.prompt.length > 10_000);
+  });
+
+  it('uses the complete shuohao pipeline for one ordinary creative prompt when it is the selected default, and enforces idle canvas-only execution', async () => {
+    const { service, project } = await makeService();
+    const context = await service.buildAgentContext(project.id, '根据掩耳盗铃的故事帮我改编成一个喜剧3D动漫');
+    assert.ok(context, 'a normal creative prompt should not need to name a stage or the backend');
+    assert.deepEqual(context.backendIds, ['shuohao']);
+    assert.deepEqual(context.stages, ['outline', 'characters', 'art', 'script', 'staging', 'storyboard']);
+    assert.equal(context.executionMode, 'canvas-only');
+    assert.match(context.prompt, /<production_blueprint mode="canvas-only">/);
+    assert.match(context.prompt, /DO NOT call run_node/i);
+    assert.match(context.prompt, /leave every generation node idle\/pending/i);
+    assert.match(context.prompt, /<production_skill stage="characters"/);
+    assert.match(context.prompt, /<production_skill stage="art"/);
+    assert.match(context.prompt, /<production_skill stage="staging"/);
+    assert.match(context.prompt, /<production_skill stage="storyboard"/);
+
+    assert.deepEqual(productionStagesFromRequest('用 shuohao 生成所有待执行画布项目').length, 6);
+    assert.equal(await service.buildAgentContext(project.id, '你好'), null);
+    assert.equal(await service.buildAgentContext(project.id, '这个镜头1的场景不对，请重出图片'), null);
+    assert.equal(await service.buildAgentContext(project.id, '检查下目前生成的分镜有用到 shuohao 吗'), null);
+
+    const explicit = await service.buildAgentContext(project.id, '/novel-outline 给我一个60秒剧本');
+    assert.ok(explicit);
+    assert.deepEqual(explicit.stages, ['outline']);
+    assert.equal(explicit.executionMode, undefined);
+    assert.doesNotMatch(explicit.prompt, /<production_blueprint/);
   });
 
   it('reuses accepted shuohao prerequisites instead of re-mounting them and points at their envelopes', async () => {
@@ -333,7 +362,7 @@ describe('OpenTV production backend contract and switching', () => {
     const artResult = await service.validateArtifact(project.id, 'art', { artifact: art });
     assert.equal(artResult.ok, true);
 
-    const context = await service.buildAgentContext(project.id, '请重新生成分镜');
+    const context = await service.buildAgentContext(project.id, '/novel-storyboard');
     assert.ok(context);
     assert.deepEqual(context.stages, ['storyboard']);
     assert.match(context.prompt, /<production_skill stage="storyboard"/);
@@ -400,6 +429,11 @@ describe('OpenTV production backend contract and switching', () => {
     assert.match(requests[0]!, /&lt;production_skill stage="outline"/);
     assert.match(requests[0]!, /&lt;production_skill stage="script"/);
     assert.match(requests[0]!, /&lt;production_skill stage="storyboard"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="characters"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="art"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="staging"/);
+    assert.match(requests[0]!, /&lt;production_blueprint mode="canvas-only"&gt;/);
+    assert.match(requests[0]!, /DO NOT call run_node/);
     assert.match(requests[0]!, /opentv_production_validate_artifact/);
 
     const questionSession = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });

@@ -4827,7 +4827,8 @@ ${choiceHint}
         return null;
       })
       : null;
-    const effectiveMode: AgentExecutionMode = mountedSkills.enforcePlanOnly ? 'plan' : session.mode;
+    const effectiveMode: AgentExecutionMode = productionContext?.executionMode
+      ?? (mountedSkills.enforcePlanOnly ? 'plan' : session.mode);
     const playbooks = [mountedSkills.promptBlock, productionContext?.prompt].filter(Boolean).join('\n\n');
     const buildTurn = (canvas: CanvasDocument) => session.textOnly ? userMsg.content : buildTurnContext({
       project, canvas, mode: effectiveMode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,

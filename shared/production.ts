@@ -168,7 +168,26 @@ const EXPLICIT_PRODUCTION_COMMANDS: Readonly<Record<string, ProductionStage>> = 
   'novel-storyboard': 'storyboard',
 };
 
-/** Narrow intent routing: only explicit names of production stages opt a turn into a backend. */
+/** Explicit backend mention always selects the complete shuohao blueprint flow. */
+export function isProductionBlueprintRequest(messageText: string): boolean {
+  return /\bshuohao\b|烁皓/i.test(messageText);
+}
+
+export function isProductionStatusQuestion(messageText: string): boolean {
+  return /(?:检查|是否|有没有|哪里|为什么|怎么|有用到|用到了|用了(?:新|所选|这个)?\s*skill|实际(?:调用|使用)|\b(?:did|does|has|was).{0,24}\b(?:use|used|skill)\b|\bused\s+(?:a|the)\s+skill\b)/iu.test(messageText);
+}
+
+export function hasExplicitProductionCommand(messageText: string): boolean {
+  return /(?:^|\s)\/novel-(?:outline|characters|art|script|staging|storyboard)(?=$|\s|[,.;:!?])/i.test(messageText);
+}
+
+/** Broad creative intent used only when the configured backend already covers every text stage. */
+export function isProductionCreativeRequest(messageText: string): boolean {
+  if (isProductionStatusQuestion(messageText)) return false;
+  return /(?:(?:改编|改成|写成|做成|转为|重写|重做|重新|生成|制作|搭建|创建|设计|规划|拆解|写|拍成|来)[^\n]{0,24}(?:短剧|短片|动漫|动画|漫剧|故事|剧本|大纲|分镜|角色|美术|场景|道具|站位|成片|视频|画布|项目|节点))|(?:(?:make|create|generate|build|produce|adapt|rewrite|turn)\b[^\n]{0,40}\b(?:short drama|anime|animation|comic|story|script|screenplay|storyboard|outline|film|video|canvas|project|nodes?)\b)/iu.test(messageText);
+}
+
+/** Narrow intent routing: explicit stage names opt a turn into one or more specific stages. */
 export function productionStagesFromRequest(messageText: string): ProductionStage[] {
   const explicit = new Set<ProductionStage>();
   for (const match of messageText.matchAll(/(?:^|\s)\/(novel-(?:outline|characters|art|script|staging|storyboard))(?=$|\s|[,.;:!?])/gi)) {
@@ -176,10 +195,12 @@ export function productionStagesFromRequest(messageText: string): ProductionStag
     if (stage) explicit.add(stage);
   }
   if (explicit.size) return PRODUCTION_STAGES.filter((stage) => explicit.has(stage));
-  // Status questions must not mount a playbook or trigger provider calls.
-  // Polite requests ending in "吗？" are still requests, so only interrogate
-  // concrete provenance/status wording rather than every question mark.
-  if (/(?:检查|是否|有没有|哪里|为什么|怎么|有用到|用到了|用了(?:新|所选|这个)?\s*skill|实际(?:调用|使用)|\b(?:did|does|has|was).{0,24}\b(?:use|used|skill)\b|\bused\s+(?:a|the)\s+skill\b)/iu.test(messageText)) return [];
+  // Polite requests ending in "吗？" are still requests; only status wording
+  // suppresses automatic mounting.
+  if (isProductionStatusQuestion(messageText)) return [];
+  if (isProductionBlueprintRequest(messageText)) {
+    return PRODUCTION_STAGES.filter((stage) => stage !== 'character-refs');
+  }
   return PRODUCTION_REQUEST_PATTERNS
     .filter(([, pattern]) => pattern.test(messageText))
     .map(([stage]) => stage);

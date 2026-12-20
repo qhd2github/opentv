@@ -1,7 +1,7 @@
 export const enProduction = {
   title: 'Production engines',
   description: 'Choose which skill backend leads each pre-production stage. Changes affect future runs; accepted artifacts keep their original backend and validation record.',
-  triggerHint: 'In an Agent conversation, ask to create or rewrite a named stage (outline, screenplay, storyboard, and so on) to load the selected backend\'s real skill files. Use /novel-outline, /novel-script or /novel-storyboard for an explicit stage. Status questions do not trigger generation.',
+  triggerHint: 'When shuohao is the active engine for every pre-production stage, an ordinary creative request (for example, adapt this story into a short drama) runs the complete shuohao pre-production pipeline in one turn and builds pending canvas nodes without executing them. Use /novel-outline, /novel-script or /novel-storyboard only when you deliberately want one stage.',
   loading: 'Loading production engines…',
   loadFailed: 'Could not load production engine settings.',
   retry: 'Retry',
@@ -51,7 +51,7 @@ export const enProduction = {
 export const zhProduction: typeof enProduction = {
   title: '制作引擎',
   description: '为每个短剧前期阶段选择由哪个 Skill 后端负责。切换只影响后续运行；已经采用的产物仍保留原后端和校验记录。',
-  triggerHint: '在 Agent 对话中明确要求生成或重写某个前期阶段（大纲、剧本、分镜等）时，会加载当前所选后端的真实 Skill 文件；也可以用 /novel-outline、/novel-script、/novel-storyboard 显式指定阶段。询问状态不会触发生成。',
+  triggerHint: '当全部前期阶段当前所选引擎都是 shuohao 时，普通创作提示（如“把这个故事改编成短剧”）会在一轮内走完 shuohao 全套前期流程，并只搭建待执行画布节点、不自动执行。只有你明确想单独跑某个阶段时，才需要使用 /novel-outline、/novel-script、/novel-storyboard 等命令。',
   loading: '正在加载制作引擎…',
   loadFailed: '无法加载制作引擎设置。',
   retry: '重试',

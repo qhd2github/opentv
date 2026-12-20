@@ -17,6 +17,8 @@ export interface AdapterValidationInput {
 
 export interface ProductionAgentPromptInput {
   stages: readonly ProductionStage[];
+  /** One-prompt flow: validate everything, then build a complete pending canvas blueprint. */
+  blueprint?: boolean;
   /** Latest accepted artifacts available as upstream inputs, as project-relative or absolute paths. */
   acceptedArtifacts: ReadonlyArray<{ stage: ProductionStage; artifactId: string; path: string }>;
 }
