@@ -426,6 +426,7 @@ export async function createServer(
     templateStore,
     tracker,
     skillStore,
+    production,
     mcpUrl: localMcpUrl(host, configuredPort || DEFAULT_OPENTV_PORT),
     repoRoot: REPO_ROOT,
   });
@@ -3730,7 +3731,7 @@ export async function createServer(
       eventsShutdown: http.signal,
       store, executor, providers, templateStore, adaptService,
       onProjectCreated: watchCreatedProject,
-      skillStore, agentRuntime, tracker,
+      skillStore, production, agentRuntime, tracker,
     });
   });
 

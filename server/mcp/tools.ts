@@ -48,6 +48,7 @@ import type { AdaptService } from '../remake/adapt.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { createAdaptMcpTools } from './adapt-tools.ts';
 import { createInteractiveMcpTools, INTERACTIVE_MCP_TOOL_CATEGORIES } from './interactive-tools.ts';
+import { createProductionMcpTools } from '../production/mcp-tools.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
@@ -80,6 +81,8 @@ import {
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
+import { ProductionService } from '../production/service.ts';
+import { createProductionRegistry } from '../production/registry.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, startLocalH3 } from '../providers/h3-install.ts';
 import { runLocalH3Doctor } from '../providers/local-video.ts';
 import { createWorkflowProviderAdapter, getProviderService, ProviderService } from '../providers/store.ts';
@@ -171,6 +174,7 @@ export interface McpDeps {
   adaptService?: AdaptService;
   onProjectCreated?: (projectId: string) => void | Promise<void>;
   skillStore?: SkillStore;
+  production?: ProductionService;
   state?: McpSessionState;
   turn?: TurnGuard;
   tracker?: OpenTvTracker;
@@ -245,6 +249,10 @@ export function createDefaultMcpDeps(options: {
     executor,
     templateStore,
     skillStore,
+    production: new ProductionService(projectStore, {
+      settingsPath: path.join(path.dirname(providers.configPath), 'production-settings.json'),
+      registry: createProductionRegistry(),
+    }),
     state: {},
     ...(options.tracker ? { tracker: options.tracker } : {}),
     ...(options.transport ? { transport: options.transport } : {}),
@@ -3461,9 +3469,11 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   },
   ...createAdaptMcpTools({ validateExternalMediaPath, videoExtensions: VIDEO_EXTENSIONS }),
   ...createInteractiveMcpTools(),
+  ...createProductionMcpTools(),
 ];
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
+  opentv_production_validate_artifact: 'project',
   opentv_doctor: 'project',
   opentv_account_login: 'project',
   opentv_account_status: 'project',

@@ -113,6 +113,7 @@ const publishedTools = {
   opentv_local_h3_status: [],
   opentv_open_preview: [],
   opentv_open_project: [],
+  opentv_production_validate_artifact: ['artifact', 'stage'],
   opentv_render_3d_views: ['glbRelativePath'],
   opentv_run_node: ['nodeId', 'projectId'],
   opentv_run_workflow: ['projectId'],

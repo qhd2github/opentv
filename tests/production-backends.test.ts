@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   PRODUCTION_STAGES,
+  productionStagesFromRequest,
   type ProductionOverview,
   type ProductionBackendInfo,
   type ProductionValidationResult,
@@ -22,6 +23,9 @@ import { createProductionRegistry } from '../server/production/registry.ts';
 import { ProductionService } from '../server/production/service.ts';
 import { SHUOHAO_SOURCE_REVISION } from '../server/production/shuohao.ts';
 import { createServer as createFixtureServer } from './fixtures/server.ts';
+import { OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
+import { AgentRuntime } from '../server/agents/runtime.ts';
+import { ProviderService } from '../server/providers/store.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHUOHAO_ROOT = path.join(REPO_ROOT, 'production-backends', 'shuohao', 'skills');
@@ -288,5 +292,116 @@ describe('OpenTV production backend contract and switching', () => {
     } finally {
       await server.close();
     }
+  });
+
+  it('routes explicit screenplay/storyboard requests to shuohao with prerequisites and real skill files', async () => {
+    const { service, project } = await makeService();
+    assert.deepEqual(productionStagesFromRequest('帮我根据掩耳盗铃的故事改编成剧本，并拆解分镜'), ['script', 'storyboard']);
+    assert.deepEqual(productionStagesFromRequest('这个镜头1的场景不对，请重出图片'), []);
+    assert.deepEqual(productionStagesFromRequest('检查下目前生成的分镜有用到新的skill吗'), []);
+    assert.deepEqual(productionStagesFromRequest('可以帮我写个剧本吗？'), ['script']);
+    assert.deepEqual(productionStagesFromRequest('/novel-storyboard'), ['storyboard']);
+    assert.deepEqual(productionStagesFromRequest('请重新生成分镜'), ['storyboard']);
+    assert.deepEqual(productionStagesFromRequest('把这部小说改成剧本，再出分镜'), ['script', 'storyboard']);
+    assert.deepEqual(productionStagesFromRequest('write a screenplay and design the art bible'), ['art', 'script']);
+    assert.equal(await service.buildAgentContext(project.id, '你好'), null);
+
+    const context = await service.buildAgentContext(project.id, '帮我根据故事改编成剧本，并拆解分镜');
+    assert.ok(context);
+    assert.deepEqual(context.backendIds, ['shuohao']);
+    assert.deepEqual(context.stages, ['outline', 'script', 'storyboard']);
+    assert.match(context.prompt, /opentv_production_validate_artifact/);
+    assert.match(context.prompt, /<production_skill stage="outline" skillDir="[^"]*novel-outline">/);
+    assert.match(context.prompt, /<production_skill stage="script" skillDir="[^"]*novel-script">/);
+    assert.match(context.prompt, /<production_skill stage="storyboard" skillDir="[^"]*novel-storyboard">/);
+    assert.match(context.prompt, /novel-outline\.mjs|skills\/novel-outline|references\/schema\.md/);
+    assert.match(context.prompt, /Do not present a stage as validated|Do not skip validation/i);
+    assert.match(context.prompt, new RegExp(SHUOHAO_SOURCE_REVISION));
+    assert.ok(context.prompt.length > 10_000);
+  });
+
+  it('reuses accepted shuohao prerequisites instead of re-mounting them and points at their envelopes', async () => {
+    const { service, project } = await makeService();
+    const readExample = async (skill: string, file: string) => JSON.parse(await readFile(path.join(SHUOHAO_ROOT, skill, 'examples', file), 'utf8')) as Record<string, unknown>;
+    const outline = await readExample('novel-outline', '渡口-outline.json');
+    const script = await readExample('novel-script', '渡口-script.json');
+    const outlineResult = await service.validateArtifact(project.id, 'outline', { artifact: outline });
+    assert.equal(outlineResult.ok, true);
+    const scriptResult = await service.validateArtifact(project.id, 'script', { artifact: script, inputs: { outline } });
+    assert.equal(scriptResult.ok, true);
+
+    const context = await service.buildAgentContext(project.id, '请重新生成分镜');
+    assert.ok(context);
+    assert.deepEqual(context.stages, ['storyboard']);
+    assert.match(context.prompt, /<production_skill stage="storyboard"/);
+    assert.doesNotMatch(context.prompt, /<production_skill stage="script"/);
+    assert.match(context.prompt, /Accepted upstream artifacts already exist/);
+    assert.match(context.prompt, new RegExp(`script-${scriptResult.artifactHash?.slice(0, 16)}`));
+    assert.match(context.prompt, /production\/artifacts\/script|production\\artifacts\\script/i);
+  });
+
+  it('registers the shared MCP validation tool and calls the effective backend with project-bound output', async () => {
+    const { service, project, store, registry } = await makeService();
+    const tool = OPENTV_MCP_TOOL_MAP.get('opentv_production_validate_artifact');
+    assert.ok(tool);
+    assert.equal(tool.readOnlyHint, false);
+    assert.deepEqual(Object.keys(tool.inputShape).sort(), ['artifact', 'inputs', 'projectId', 'sourceText', 'stage']);
+    const outline = JSON.parse(await readFile(path.join(SHUOHAO_ROOT, 'novel-outline', 'examples', '渡口-outline.json'), 'utf8')) as Record<string, unknown>;
+    const server = await createFixtureServer({
+      port: 0,
+      host: '127.0.0.1',
+      projectsDir: store.projectsRoot,
+      configPath: path.join(path.dirname(service.settingsPath), 'mcp-config.json'),
+      webDistDir: path.join(REPO_ROOT, 'web', 'dist'),
+      enableWatcher: false,
+      writeRuntimeState: false,
+    });
+    try {
+      const result = await tool.handler(
+        { projectId: project.id, stage: 'outline', artifact: outline },
+        { projectStore: store, providers: server.providers, executor: server.executor, production: service, state: {} },
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.backendId, 'shuohao');
+      assert.match(String(result.artifactId), /^outline-[a-f0-9]{16}$/);
+      assert.ok(existsSync(path.join(project.rootDir, 'production', 'artifacts', 'outline', `${String(result.artifactId)}.json`)));
+      assert.ok(registry.get('shuohao'));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('injects the selected backend real skill files into an actual Agent model turn, but not into a status question', async (t) => {
+    const env = Reflect.get(Reflect.get(globalThis, 'process') as object, 'env') as NodeJS.ProcessEnv;
+    const previous = env.OPENTV_PI_AGENT;
+    env.OPENTV_PI_AGENT = '0';
+    const { root, store, project, service } = await makeService();
+    const providers = new ProviderService(path.join(root, 'config.json'));
+    const runtime = new AgentRuntime({ projectStore: store, providers, production: service });
+    t.after(async () => {
+      if (previous === undefined) delete env.OPENTV_PI_AGENT;
+      else env.OPENTV_PI_AGENT = previous;
+      await runtime.close();
+    });
+    t.mock.method(providers, 'listModels', async () => []);
+    const requests: string[] = [];
+    t.mock.method(providers, 'generateText', async (request: { messages: Array<{ content?: string | null }> }) => {
+      requests.push(request.messages.map((message) => message.content ?? '').join('\n'));
+      return { modelId: 'test', content: 'ok', toolCalls: [] };
+    });
+    const session = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
+    await runtime.sendMessage(project.id, session.id, { content: '帮我根据这个故事改编成剧本，并拆解分镜' });
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!, /&lt;production_backend id="shuohao"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="outline"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="script"/);
+    assert.match(requests[0]!, /&lt;production_skill stage="storyboard"/);
+    assert.match(requests[0]!, /opentv_production_validate_artifact/);
+
+    const questionSession = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
+    await runtime.sendMessage(project.id, questionSession.id, { content: '检查下目前生成的分镜有用到新的skill吗' });
+    assert.equal(requests.length, 2);
+    assert.doesNotMatch(requests[1]!, /&lt;production_backend/);
+    assert.doesNotMatch(requests[1]!, /opentv_production_validate_artifact/);
   });
 });

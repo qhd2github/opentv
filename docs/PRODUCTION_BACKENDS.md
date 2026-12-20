@@ -16,6 +16,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
   2. 项目默认与项目按阶段覆盖。
 - **设置入口**：`设置 → 制作引擎`（`/settings/production`）。
 - **校验与存证**：每次校验写运行记录；只有后端真正通过的产物才进入项目 `production/artifacts/<stage>/`，带后端版本、上游 revision、validator exit code、输出和内容 SHA-256。
+- **Agent 生成链路**：下一轮明确要求生成或重写前期阶段时，OpenTV 按项目当前生效后端挂载对应阶段的真实 `SKILL.md` 与资源路径，不再是“设置只保存、不生效”。
 
 ## 选择优先级
 
@@ -29,6 +30,25 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 - 一个只覆盖部分阶段的后端可以作为默认；它不支持的阶段会继续尝试后续候选，不会阻塞其他阶段。
 - 切换只影响之后的运行；已采纳的 artifact 不改写，并保留原后端来源。
 - 当前只随应用安装 shuohao 一个适配器，所以选择器中只有一个真实选项；通过注册新适配器，下一个 Skill 会自动出现在支持的阶段列表中。
+
+## Agent 如何真正使用所选后端
+
+当用户在 Agent 对话中提出生成或重写请求，并点到某个前期阶段时，运行时按以下流程执行：
+
+1. 从文案识别阶段意图（如“改编成剧本，并拆解分镜” → `script` + `storyboard`）；状态/检查类问题不触发。也可使用显式命令 `/novel-outline`、`/novel-script`、`/novel-storyboard` 等。
+2. 解析每个阶段的项目生效后端。缺少前置阶段时补上：`storyboard → script → outline`；`characters/art → outline`；`staging → script`。
+3. 若上游已有同后端的已采纳 artifact，则直接把它作为输入，不再重复挂载；否则把前置阶段一起挂载。
+4. 调用适配器的 `buildAgentPrompt`，把真实 `SKILL.md` 全文、`skillDir`、已采纳 artifact 路径与强制验证协议写入该回合的 `mounted_skills`。`{baseDir}` 解析为实际目录。
+5. Agent 调用共享 MCP 工具 `opentv_production_validate_artifact`（Studio 内嵌 Pi、DSH 以及其他连接 OpenTV MCP 的本地 Agent 都可用）。工具内部强制走当前项目生效后端，模型不能在调用里伪造后端。
+6. 失败时返回 `ok:false` 和真实 validator 输出，要求 Agent 修正并重试；只有 `ok:true` 才得到 `artifactId`。最终回答必须报告 artifactId/版本，画布节点再以通过校验的 artifact 为准生成。
+
+示例：
+
+```text
+帮我根据这篇小说改编成剧本，并拆解分镜
+```
+
+会自动挂载 `shuohao` 的 `novel-outline`、`novel-script`、`novel-storyboard`，产出并校验 `production/artifacts/outline|script|storyboard/`。下一次当 outline 和 script 已被采纳后再说“重新生成分镜”，只挂载 `novel-storyboard`，并引用已有 script artifact 作为输入。
 
 ## 存储
 
@@ -47,6 +67,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 - `PUT /api/production/settings/global` — 保存全局选择。
 - `PUT /api/production/projects/:id/settings` — 保存项目选择。
 - `POST /api/production/projects/:id/stages/:stage/validate` — 用当前生效适配器校验并（通过时）存证一个 artifact。
+- MCP `opentv_production_validate_artifact` — Studio 内嵌 Agent 和外部 MCP Agent 共用的校验入口；服务端始终以项目当前生效后端为准。
 
 选择请求体：
 
@@ -82,7 +103,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 ## 当前 MVP 边界
 
 - 文字创作仍由具备推理能力的 Agent 按 `SKILL.md` 完成；OpenTV 不把整套 Skill 塞进通用提示词市场。
-- 本版交付了**切换、优先级、适配器入口、六阶段确定性校验与存证**。暂未自动向 Agent 发起六阶段创作，也暂未把已通过的分镜自动编译成 OpenTV 画布节点；这两步属于后续编排层，可继续复用上述稳定契约。
+- 本版已接入 Agent 生成链路：按阶段挂载真实 Skill、用 MCP 工具强制校验并存证。Agent 在校验通过后继续用 OpenTV 工具搭建节点；独立的确定性“无 Agent 自动六阶段/自动画布编译”仍属于后续编排层。
 - `character-refs` 是多文件资产与图片生成流程，尚无单一 JSON 校验器；本版不会伪造校验成功，调用会收到 `PRODUCTION_OPERATION_UNSUPPORTED`。
 
 ## 验证
@@ -92,3 +113,5 @@ node --experimental-strip-types --test tests/production-backends.test.ts
 ```
 
 该测试覆盖选择优先级、未知/不支持后端、持久化、真实 shuohao 六阶段样例校验、失败不发布、来源记录和本地 HTTP API。
+
+`shared/production.ts` 的阶段识别词表用于服务端意图路由，不是显示给用户的界面文案，因此该文件在 `.oxlintrc.json` 中对 `od/no-cjk-literal` 单独豁免；界面提示仍全部来自中英文 i18n 字典。

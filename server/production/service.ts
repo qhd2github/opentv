@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   PRODUCTION_STAGES,
+  PRODUCTION_STAGE_PREREQUISITES,
   isProductionStage,
+  productionStagesFromRequest,
   type ProductionArtifactRecord,
   type ProductionBackendInfo,
   type ProductionEffectiveSource,
@@ -25,6 +27,12 @@ export interface ProductionServiceOptions {
   /** Global production selection JSON. Defaults to `production-settings.json` beside OpenTV's config file. */
   settingsPath: string;
   registry: ProductionRegistry;
+}
+
+export interface ProductionAgentContext {
+  backendIds: string[];
+  stages: ProductionStage[];
+  prompt: string;
 }
 
 function emptyRecord(): ProductionSettingsRecord {
@@ -212,6 +220,100 @@ export class ProductionService {
     project: ProductionSettingsRecord | null,
   ): ProductionEffectiveStage[] {
     return PRODUCTION_STAGES.map((stage) => this.resolveStage(stage, global, project));
+  }
+
+  private async latestAcceptedArtifact(
+    projectRoot: string,
+    stage: ProductionStage,
+    backendId: string,
+  ): Promise<ProductionArtifactRecord | null> {
+    const dir = path.join(projectRoot, 'production', 'artifacts', stage);
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw error;
+    }
+    let latest: ProductionArtifactRecord | null = null;
+    for (const name of names.filter((item) => item.endsWith('.json'))) {
+      try {
+        const record = JSON.parse(await readFile(path.join(dir, name), 'utf8')) as ProductionArtifactRecord;
+        if (record.schemaVersion !== 1 || record.stage !== stage || record.backend.id !== backendId || !record.validation?.passed) continue;
+        if (!latest || Date.parse(record.createdAt) > Date.parse(latest.createdAt)) latest = record;
+      } catch (error) {
+        console.warn(`[OpenTV] Ignoring unreadable production artifact ${stage}/${name}:`, error instanceof Error ? error.message : error);
+      }
+    }
+    return latest;
+  }
+
+  /**
+   * Route explicit production-stage requests to the effective backend's real
+   * skill files. Missing prerequisites are included; accepted upstream
+   * artifacts are referenced instead of regenerating them.
+   */
+  async buildAgentContext(projectId: string, messageText: string): Promise<ProductionAgentContext | null> {
+    const requested = productionStagesFromRequest(messageText).filter((stage) => stage !== 'character-refs');
+    if (!requested.length) return null;
+    const project = await this.store.getProject(projectId);
+    const global = await this.getGlobalSettings();
+    const projectSettings = normalizedRecord(await readJsonOrNull(this.getProjectSettingsPath(project.rootDir))) ?? emptyRecord();
+    const effective = (stage: ProductionStage) => this.resolveStage(stage, global, projectSettings);
+    const selected = new Set<ProductionStage>(requested);
+    const accepted = new Map<ProductionStage, { record: ProductionArtifactRecord; backendId: string; path: string }>();
+    const expanded = new Set<ProductionStage>();
+    const addPrerequisites = async (stage: ProductionStage): Promise<void> => {
+      if (expanded.has(stage)) return;
+      expanded.add(stage);
+      for (const prerequisite of PRODUCTION_STAGE_PREREQUISITES[stage]) {
+        if (!selected.has(prerequisite)) {
+          const prerequisiteBackend = effective(prerequisite).backendId;
+          const latest = prerequisiteBackend
+            ? await this.latestAcceptedArtifact(project.rootDir, prerequisite, prerequisiteBackend)
+            : null;
+          if (latest && prerequisiteBackend) {
+            accepted.set(prerequisite, {
+              record: latest,
+              backendId: prerequisiteBackend,
+              path: path.join(project.rootDir, 'production', 'artifacts', prerequisite, `${latest.id}.json`),
+            });
+          } else {
+            selected.add(prerequisite);
+          }
+        }
+        await addPrerequisites(prerequisite);
+      }
+    };
+    for (const stage of requested) await addPrerequisites(stage);
+
+    const grouped = new Map<string, ProductionStage[]>();
+    for (const stage of PRODUCTION_STAGES) {
+      if (!selected.has(stage)) continue;
+      const backendId = effective(stage).backendId;
+      if (!backendId) continue;
+      const group = grouped.get(backendId) ?? [];
+      group.push(stage);
+      grouped.set(backendId, group);
+    }
+    const prompts: string[] = [];
+    const activeBackendIds: string[] = [];
+    for (const [backendId, stages] of grouped) {
+      const backend = this.registry.get(backendId);
+      if (!backend?.info.available || !backend.buildAgentPrompt) continue;
+      const acceptedArtifacts = [...accepted.entries()]
+        .filter(([, item]) => item.backendId === backendId)
+        .map(([stage, item]) => ({
+          stage,
+          artifactId: item.record.id,
+          path: item.path.replaceAll('\\', '/'),
+        }));
+      prompts.push(await backend.buildAgentPrompt({ stages, acceptedArtifacts }));
+      activeBackendIds.push(backendId);
+    }
+    return prompts.length
+      ? { backendIds: activeBackendIds, stages: PRODUCTION_STAGES.filter((stage) => selected.has(stage)), prompt: prompts.join('\n\n') }
+      : null;
   }
 
   async overview(projectId?: string | null): Promise<ProductionOverview> {

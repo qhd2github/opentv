@@ -119,6 +119,7 @@ export function ProductionBackendSettingsSection() {
         <div className="otv-sc-page-header">
           <h1 className="otv-sc-page-title">{t.title}</h1>
           <p className="otv-sc-page-desc">{t.description}</p>
+          <p className="otv-sc-page-desc">{t.triggerHint}</p>
         </div>
 
         {loadError && (

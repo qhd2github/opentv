@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PRODUCTION_STAGES, type ProductionStage } from '../../shared/production.ts';
@@ -7,6 +7,7 @@ import { REPO_ROOT } from '../paths.ts';
 import { runCommand } from '../child-processes.ts';
 import {
   ProductionBackendError,
+  type ProductionAgentPromptInput,
   type AdapterValidationInput,
   type AdapterValidationResult,
   type ProductionBackend,
@@ -95,6 +96,42 @@ export function createShuohaoBackend(options: { skillsRoot?: string } = {}): Pro
 
   return {
     info,
+    async buildAgentPrompt(input: ProductionAgentPromptInput): Promise<string> {
+      if (!available) throw new ProductionBackendError('PRODUCTION_BACKEND_UNAVAILABLE', info.availabilityReason ?? 'shuohao is unavailable.', 409);
+      const stages = input.stages.filter((stage) => stage !== 'character-refs');
+      if (!stages.length) {
+        throw new ProductionBackendError('PRODUCTION_STAGE_UNSUPPORTED', 'No shuohao text-stage skill was selected for this turn.');
+      }
+      const accepted = input.acceptedArtifacts.length
+        ? [
+            'Accepted upstream artifacts already exist in this project. Read the envelope file, then pass its JSON "data" field as the matching inputs entry when validating:',
+            ...input.acceptedArtifacts.map((artifact) => `- ${artifact.stage}: ${artifact.path} (${artifact.artifactId})`),
+          ].join('\n')
+        : 'No accepted upstream artifacts exist yet. Produce the required prerequisites listed below first.';
+      const rows = [
+        `<production_backend id="shuohao" name="shuohao-skills" version="${SHUOHAO_BACKEND_VERSION}" revision="${SHUOHAO_SOURCE_REVISION}" required="true">`,
+        'OpenTV selected the pinned shuohao-skills production backend for this turn. Actually use these staged skills; do not merely imitate a storyboard template.',
+        'Before drafting, read the complete SKILL.md for every listed stage and the references/schema it tells you to load. Resolve every {baseDir} token to that stage\'s absolute skill directory. File tools may read these bundled paths; do not edit the bundled skill files.',
+        'You may use the official Node scripts in the skill directories to seed, check, render, or export. The OpenTV tool opentv_production_validate_artifact is authoritative for recording a stage.',
+        accepted,
+        `Stages to execute in dependency order this turn: ${stages.join(' -> ')}.`,
+        'Mandatory output protocol for each text stage except character-refs:',
+        '1. Author the complete JSON artifact exactly in the upstream schema. Keep the artifact compact enough for one tool call (omit optional padding when necessary).',
+        '2. Call opentv_production_validate_artifact with {"stage":"...","artifact":{...},"inputs":{...}}. Include every required/available upstream input artifact (for example storyboard needs inputs.script; include inputs.outline, inputs.cast and inputs.art when available). characters also requires sourceText with the original prose.',
+        '3. If the result has ok:false or the tool reports an error, fix the artifact and call the validator again. Do not present a stage as validated or build its final canvas nodes until the tool returns ok:true with an artifactId.',
+        '4. Only after ok:true, use the validated artifact as the source for OpenTV canvas nodes/tools. Preserve its shot order, durations, beat coverage and prompts. Do not skip validation or invent a different storyboard after validation.',
+        '5. In the final response, tell the user the stage artifactId(s), backend/version, and validation result. These accepted artifacts are the provenance for this generation.',
+        '</production_backend>',
+      ];
+      for (const stage of stages) {
+        const skillDir = path.join(skillsRoot, SKILL_DIRS[stage]);
+        const instructions = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+        rows.push(
+          `<production_skill stage="${stage}" skillDir="${skillDir.replaceAll('\\', '/')}">\n${instructions}\n</production_skill>`,
+        );
+      }
+      return rows.join('\n\n');
+    },
     async validate(input: AdapterValidationInput): Promise<AdapterValidationResult> {
       const { stage, request } = input;
       if (!available) {

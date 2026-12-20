@@ -42,6 +42,12 @@
       }
     },
     {
+      "files": ["shared/production.ts"],
+      "rules": {
+        "od/no-cjk-literal": "off"
+      }
+    },
+    {
       "files": ["desktop/scripts/**/*.mjs"],
       "rules": {
         "od/no-raw-fetch": "off",

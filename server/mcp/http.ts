@@ -12,6 +12,7 @@ import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import type { ProviderService } from '../providers/store.ts';
 import type { SkillStore } from '../skills/store.ts';
+import type { ProductionService } from '../production/service.ts';
 import type { WorkflowExecutor } from '../workflows/executor.ts';
 import type { AdaptService } from '../remake/adapt.ts';
 import {
@@ -766,6 +767,7 @@ export async function handleMcpHttp(
     adaptService?: AdaptService;
     onProjectCreated?: (projectId: string) => void | Promise<void>;
     skillStore?: SkillStore;
+    production?: ProductionService;
     agentRuntime?: Pick<AgentRuntime, 'getMcpTurn'>;
     tracker?: OpenTvTracker;
   },
@@ -941,6 +943,7 @@ export async function handleMcpHttp(
     ...(serverDeps.adaptService ? { adaptService: serverDeps.adaptService } : {}),
     ...(serverDeps.onProjectCreated ? { onProjectCreated: serverDeps.onProjectCreated } : {}),
     skillStore: serverDeps.skillStore,
+    production: serverDeps.production,
     turn,
     // Sessionless hosted requests can come from unrelated accounts.
     state: session?.state ?? (turn || serverDeps.canAccessProject ? {} : fallbackState),

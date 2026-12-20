@@ -121,6 +121,7 @@ import { AgentSettingsConflict, compactDecisions, resolveTurnDecisions } from '.
 import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn-guard.ts';
 import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
+import type { ProductionService } from '../production/service.ts';
 import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
@@ -209,6 +210,7 @@ export interface AgentRuntimeDeps {
   templateStore?: TemplateStore;
   tracker?: OpenTvTracker;
   skillStore?: SkillStore;
+  production?: ProductionService;
   mcpUrl?: string;
   repoRoot?: string;
 }
@@ -1355,6 +1357,7 @@ export class AgentRuntime {
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
   readonly skillStore: SkillStore;
+  readonly production?: ProductionService;
   private readonly executor?: WorkflowExecutor;
   private readonly tracker?: OpenTvTracker;
   private defaultMcpUrl: string;
@@ -1404,6 +1407,7 @@ export class AgentRuntime {
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
     this.skillStore = deps.skillStore ?? getSkillStore();
+    this.production = deps.production;
     this.executor = deps.executor;
     this.tracker = deps.tracker;
     this.defaultMcpUrl = deps.mcpUrl ?? 'http://127.0.0.1:41730/mcp';
@@ -4816,15 +4820,22 @@ ${choiceHint}
         : await this.skillStore
             .buildMountedSkillsContext([], input.content)
             .catch(() => ({ skills: [], promptBlock: '', enforcePlanOnly: false }));
-    const effectiveMode: AgentExecutionMode = mountedSkills.enforcePlanOnly ? 'plan' : session.mode;
     const project = await this.projectStore.getProject(projectId);
+    const productionContext = !session.textOnly && this.production
+      ? await this.production.buildAgentContext(projectId, input.content).catch((error: unknown) => {
+        console.warn('[OpenTV] Failed to prepare production backend guidance:', error instanceof Error ? error.message : error);
+        return null;
+      })
+      : null;
+    const effectiveMode: AgentExecutionMode = mountedSkills.enforcePlanOnly ? 'plan' : session.mode;
+    const playbooks = [mountedSkills.promptBlock, productionContext?.prompt].filter(Boolean).join('\n\n');
     const buildTurn = (canvas: CanvasDocument) => session.textOnly ? userMsg.content : buildTurnContext({
       project, canvas, mode: effectiveMode, selectedNodeIds: selected, explicitSettings: input.explicitSettings,
       decisions, summary, choiceCardResponse: input.choiceCardResponse,
       previousMessages: stdinHistory && !session.threadId ? prior.filter(m => m.role === 'user') : undefined,
       recentHistory: oneShot || leadingReplies.length
         ? summarizeConversationDigest(oneShot ? prior : leadingReplies, 4) : undefined,
-      skills: mountedSkills.promptBlock || undefined,
+      skills: playbooks || undefined,
       references: resolved.contextLines, query: userMsg.content,
     });
     const turn = buildTurn(canvas);
@@ -4859,7 +4870,7 @@ ${choiceHint}
         : !scope;
       const canSteer = live.agentId === session.agentId && live.canvasId === canvas.id
         && binding.mode === effectiveMode && live.permissionMode === session.permissionMode && live.modelId === session.modelId
-        && !mountedSkills.promptBlock
+        && !mountedSkills.promptBlock && !productionContext
         && binding.revision === canvas.revision && sameScope
         && JSON.stringify(binding.requiredProviderIds) === JSON.stringify(requiredProviderIds);
       if (canSteer && !existingRun.stopped && existingRun.liveHandle?.steer) {
@@ -5300,6 +5311,7 @@ ${choiceHint}
           deps: {
             conversationKey: conversationKey(turn), turn: context.guard,
             projectStore: this.projectStore, providers: this.providers, templateStore: this.templateStore, skillStore: this.skillStore,
+            ...(this.production ? { production: this.production } : {}),
             tracker: this.tracker,
             trackingContext: turnTrackingContext,
             skipToolCallTracking: true,
