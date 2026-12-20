@@ -14,6 +14,7 @@ import {
 } from '../integrations/dsh/config.ts';
 import {
   buildDshHeadlessArgs,
+  buildDshHeadlessInput,
   parseDshOutputLine,
   recoverDshToolArguments,
 } from '../server/agents/dsh-recovery.ts';
@@ -161,7 +162,8 @@ describe('DSH Recovery Helper (server/agents/dsh-recovery.ts)', () => {
       prompt: 'Create a 3-shot short drama',
       env: {},
     });
-    assert.deepEqual(basic, ['--profile', 'headless', '--json', 'Create a 3-shot short drama']);
+    assert.deepEqual(basic, ['--profile', 'headless', '--json', '-']);
+    assert.equal(buildDshHeadlessInput({ prompt: 'Create a 3-shot short drama', env: {} }), 'Create a 3-shot short drama');
 
     const overridden = buildDshHeadlessArgs({
       prompt: 'Build motion comic',
@@ -180,9 +182,20 @@ describe('DSH Recovery Helper (server/agents/dsh-recovery.ts)', () => {
       '/tmp/custom.patch.yml',
     ]);
     assert.equal(overridden[4], '--json');
-    assert.ok(overridden[5]?.includes('mode=plan'));
-    assert.ok(overridden[5]?.includes('model=deepseek-v4.1-flash'));
-    assert.ok(overridden[5]?.includes('Build motion comic'));
+    assert.equal(overridden[5], '-');
+    const input = buildDshHeadlessInput({
+      prompt: 'Build motion comic',
+      mode: 'plan',
+      model: 'deepseek-v4.1-flash',
+      mcpUrl: 'http://127.0.0.1:41730/mcp',
+      env: {
+        OPENTV_DSH_PROFILE: 'opentv-custom',
+        OPENTV_DSH_PATCH: '/tmp/custom.patch.yml',
+      },
+    });
+    assert.ok(input.includes('mode=plan'));
+    assert.ok(input.includes('model=deepseek-v4.1-flash'));
+    assert.ok(input.includes('Build motion comic'));
   });
 });
 

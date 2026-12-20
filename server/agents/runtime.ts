@@ -122,7 +122,7 @@ import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn
 import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import type { ProductionService } from '../production/service.ts';
-import { buildDshHeadlessArgs, parseDshOutputLine } from './dsh-recovery.ts';
+import { buildDshHeadlessArgs, buildDshHeadlessInput, parseDshOutputLine } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 
@@ -1236,15 +1236,17 @@ export function buildLocalCliInvocation(options: {
       requestedModel && (!agentInfo?.models.length || agentInfo.models.includes(requestedModel))
         ? requestedModel
         : undefined;
+    const dshPromptOptions = {
+      prompt: fullPrompt,
+      model: dshModel,
+      env: options.baseEnv ?? process.env,
+      mode,
+      mcpUrl: mountSessionMcp ? mcpUrl : undefined,
+      cwd: projectRootDir,
+    };
     return {
-      args: buildDshHeadlessArgs({
-        prompt: fullPrompt,
-        model: dshModel,
-        env: options.baseEnv ?? process.env,
-        mode,
-        mcpUrl: mountSessionMcp ? mcpUrl : undefined,
-        cwd: projectRootDir,
-      }),
+      args: buildDshHeadlessArgs(dshPromptOptions),
+      stdinPayload: buildDshHeadlessInput(dshPromptOptions),
       env,
       requiresAgyMcpPlugin: false,
     };
@@ -4091,7 +4093,7 @@ ${choiceHint}
           !agentInfo.models.includes(effectiveNonDefaultModel)) {
         throw new Error('当前 Agent 的模型列表已更新，请确认所选模型后重新发送。');
       }
-      const { args, env } = buildLocalCliInvocation({
+      const { args, env, stdinPayload } = buildLocalCliInvocation({
         agentId: canonicalAgentId, mode: session.mode, modelId: effectiveNonDefaultModel,
         switchedModel, agentInfo, projectRootDir: projectDir,
         instructions, latestUserMsg: effectivePrompt, mcpUrl: effectiveMcpUrl,
@@ -4127,7 +4129,7 @@ ${choiceHint}
             child = spawn(command.bin, command.args, {
               cwd: projectDir,
               env: { ...env, ...command.spawnOptions?.env },
-              stdio: ['ignore', 'pipe', 'pipe'],
+              stdio: ['pipe', 'pipe', 'pipe'],
               windowsHide: true,
             });
           } catch (error) {
@@ -4139,6 +4141,9 @@ ${choiceHint}
           let lastErr = '';
           let missingCredential = false;
           let settled = false;
+          child.stdin.on('error', (error) => { lastErr = lastErr || error.message; });
+          if (stdinPayload !== undefined) child.stdin.end(stdinPayload, 'utf8');
+          else child.stdin.end();
           const idleSeconds = DEFAULT_MCP_TOOL_TIMEOUT_SEC + 60;
           const timeout = setTimeout(() => {
             if (settled) return;

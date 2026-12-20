@@ -765,7 +765,7 @@ export function parseDshOutputLine(line: string): ParsedDshOutputLine {
  * Real `dsh --profile headless "<task>"` takes the task string after launcher flags.
  * Supports profile and patch overrides via `OPENTV_DSH_PROFILE` and `OPENTV_DSH_PATCH`.
  */
-export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[] {
+function buildDshHeadlessParts(opts: BuildDshHeadlessArgsOptions): { args: string[]; taskText: string } {
   const env = opts.env ?? process.env;
   const profile = opts.profile?.trim() || env.OPENTV_DSH_PROFILE?.trim() || 'headless';
   const patchPath = opts.patchPath?.trim() || env.OPENTV_DSH_PATCH?.trim() || '';
@@ -796,6 +796,17 @@ export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[
   // Launcher flags (--profile / --patch) must come before app flags. JSONL
   // exposes tool progress before the final answer; without it the one-shot CLI
   // stays silent for the whole agent loop and OpenTV only shows "connecting".
-  args.push('--json', taskText);
-  return args;
+  // DSH reads the task from stdin when the positional argument is "-".
+  // Passing the complete skill manuals in argv overflows Windows' ~32K
+  // command-line limit as soon as all six production stages are mounted.
+  args.push('--json', '-');
+  return { args, taskText };
+}
+
+export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[] {
+  return buildDshHeadlessParts(opts).args;
+}
+
+export function buildDshHeadlessInput(opts: BuildDshHeadlessArgsOptions): string {
+  return buildDshHeadlessParts(opts).taskText;
 }
