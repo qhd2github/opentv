@@ -69,6 +69,12 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: isTest ? 0 : 5173,
+    watch: {
+      // Atomic file-replace helpers create short-lived `.name.pid.uuid.tmpdir`
+      // folders next to the target. Watching their transient `.tmp` files can
+      // crash the dev server with EBUSY on Windows while the helper finishes.
+      ignored: ['**/*.tmpdir/**', '**/*.tmp'],
+    },
     ...(isTest && { hmr: false, ws: false, watch: null }),
     strictPort: false,
     proxy: {
