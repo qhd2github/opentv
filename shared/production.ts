@@ -129,6 +129,35 @@ export interface ProductionRunRecord extends ProductionValidationResult {
   createdAt: string;
 }
 
+export type ProductionReviewDecision = 'approved' | 'changes_requested';
+
+export interface ProductionStageReview {
+  artifactId: string;
+  decision: ProductionReviewDecision;
+  note?: string;
+  decidedAt: string;
+}
+
+/** Latest accepted artifact for a stage plus the human review attached to that exact version. */
+export interface ProductionArtifactReview {
+  id: string;
+  stage: ProductionStage;
+  createdAt: string;
+  backendId: string;
+  backendVersion: string;
+  sourceRevision?: string;
+  artifactHash: string;
+  data: unknown;
+  output: string;
+  review: ProductionStageReview | null;
+}
+
+export interface ProductionReviewOverview {
+  projectId: string;
+  artifacts: ProductionArtifactReview[];
+  updatedAt: string | null;
+}
+
 /**
  * Minimal prerequisite graph for a text stage. Optional art/character context
  * is not a hard dependency for validating a screenplay or storyboard.

@@ -289,6 +289,14 @@ describe('OpenTV production backend contract and switching', () => {
       assert.equal(result.ok, true);
       assert.equal(result.backendId, 'shuohao');
       assert.ok(result.artifactId);
+      const reviewResponse = await server.app.request(`/api/production/projects/${encodeURIComponent(project.project.id)}/stages/outline/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ artifactId: result.artifactId, decision: 'approved' }),
+      });
+      assert.equal(reviewResponse.status, 200);
+      const reviewed = await reviewResponse.json() as { artifacts: Array<{ review?: { decision?: string } }> };
+      assert.equal(reviewed.artifacts.find((item) => item.review?.decision === 'approved')?.review?.decision, 'approved');
     } finally {
       await server.close();
     }
@@ -373,6 +381,36 @@ describe('OpenTV production backend contract and switching', () => {
     } finally {
       await server.close();
     }
+  });
+
+  it('stores approval/change requests against the exact accepted artifact version', async () => {
+    const { service, project } = await makeService();
+    const outline = JSON.parse(await readFile(path.join(SHUOHAO_ROOT, 'novel-outline', 'examples', '渡口-outline.json'), 'utf8')) as Record<string, unknown>;
+    const validated = await service.validateArtifact(project.id, 'outline', { artifact: outline });
+    assert.equal(validated.ok, true);
+    const before = await service.getReviewOverview(project.id);
+    assert.equal(before.artifacts.length, 1);
+    assert.equal(before.artifacts[0]?.stage, 'outline');
+    assert.equal(before.artifacts[0]?.review, null);
+
+    const approved = await service.recordReview(project.id, 'outline', { artifactId: validated.artifactId, decision: 'approved' });
+    assert.equal(approved.artifacts[0]?.review?.decision, 'approved');
+    assert.equal(approved.artifacts[0]?.data instanceof Object, true);
+    await assert.rejects(
+      () => service.recordReview(project.id, 'outline', { artifactId: validated.artifactId, decision: 'changes_requested', note: '  ' }),
+      (error: unknown) => error instanceof ProductionBackendError && error.code === 'PRODUCTION_REVIEW_INVALID',
+    );
+    const changed = await service.recordReview(project.id, 'outline', {
+      artifactId: validated.artifactId,
+      decision: 'changes_requested',
+      note: 'Keep the original bell-owner role clearer in episode two.',
+    });
+    assert.equal(changed.artifacts[0]?.review?.decision, 'changes_requested');
+    assert.match(changed.artifacts[0]?.review?.note ?? '', /bell-owner/);
+    await assert.rejects(
+      () => service.recordReview(project.id, 'outline', { artifactId: 'outline-ffffffffffffffff', decision: 'approved' }),
+      (error: unknown) => error instanceof ProductionBackendError && error.code === 'PRODUCTION_ARTIFACT_NOT_FOUND',
+    );
   });
 
   it('injects the selected backend real skill files into an actual Agent model turn, but not into a status question', async (t) => {

@@ -3511,6 +3511,40 @@ export async function createServer(
     }
   });
 
+  api.get('/production/projects/:id/review', async (c) => {
+    try {
+      return c.json(await production.getReviewOverview(c.req.param('id')));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.post('/production/projects/:id/stages/:stage/review', async (c) => {
+    const stage = c.req.param('stage');
+    if (!isProductionStage(stage)) {
+      return c.json({ error: 'Unknown production stage.', code: 'PRODUCTION_STAGE_INVALID' }, 400);
+    }
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch (error) {
+      console.warn('[OpenTV] Invalid production review JSON:', error instanceof Error ? error.message : error);
+      return c.json({ error: 'Invalid production review request.', code: 'PRODUCTION_REVIEW_INVALID' }, 400);
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'Invalid production review request.', code: 'PRODUCTION_REVIEW_INVALID' }, 400);
+    }
+    try {
+      return c.json(await production.recordReview(c.req.param('id'), stage, raw as {
+        artifactId?: unknown;
+        decision?: unknown;
+        note?: unknown;
+      }));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
   api.get('/mcp/config', async (c) => {
     if (shouldWriteRuntimeState) await initialPolicy;
     await (mcpToken ? startupMcpReady : waitForStartupMcpReady(startupMcpReady));

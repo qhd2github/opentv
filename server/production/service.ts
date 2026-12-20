@@ -8,6 +8,7 @@ import {
   isProductionStage,
   productionStagesFromRequest,
   type ProductionArtifactRecord,
+  type ProductionArtifactReview,
   type ProductionBackendInfo,
   type ProductionEffectiveSource,
   type ProductionEffectiveStage,
@@ -16,6 +17,9 @@ import {
   type ProductionSelection,
   type ProductionSettingsRecord,
   type ProductionStage,
+  type ProductionStageReview,
+  type ProductionReviewDecision,
+  type ProductionReviewOverview,
   type ProductionValidationRequest,
   type ProductionValidationResult,
 } from '../../shared/production.ts';
@@ -444,5 +448,125 @@ export class ProductionService {
     const runRecord: ProductionRunRecord = { schemaVersion: 1, createdAt: validatedAt, ...result };
     await writeJsonAtomic(path.join(productionDir, 'runs', `${runId}.json`), runRecord);
     return result;
+  }
+
+  private reviewsPath(projectRoot: string): string {
+    return path.join(projectRoot, 'production', 'reviews.json');
+  }
+
+  private async readReviews(projectRoot: string): Promise<Partial<Record<ProductionStage, ProductionStageReview>>> {
+    const raw = await readJsonOrNull(this.reviewsPath(projectRoot));
+    if (!raw || typeof raw !== 'object') return {};
+    const decisions = (raw as { decisions?: unknown }).decisions;
+    if (!decisions || typeof decisions !== 'object' || Array.isArray(decisions)) return {};
+    const out: Partial<Record<ProductionStage, ProductionStageReview>> = {};
+    for (const stage of PRODUCTION_STAGES) {
+      const item = (decisions as Record<string, unknown>)[stage];
+      if (!item || typeof item !== 'object') continue;
+      const review = item as Partial<ProductionStageReview>;
+      if (typeof review.artifactId !== 'string' || typeof review.decidedAt !== 'string'
+        || (review.decision !== 'approved' && review.decision !== 'changes_requested')) continue;
+      out[stage] = {
+        artifactId: review.artifactId,
+        decision: review.decision,
+        decidedAt: review.decidedAt,
+        ...(typeof review.note === 'string' ? { note: review.note } : {}),
+      };
+    }
+    return out;
+  }
+
+  /**
+   * Human-facing read model: one latest accepted artifact per stage, decoded
+   * for native UI cards, with the review only when it targets this exact
+   * version. Raw artifacts and validators remain the source of truth.
+   */
+  async getReviewOverview(projectId: string): Promise<ProductionReviewOverview> {
+    const project = await this.store.getProject(projectId);
+    const decisions = await this.readReviews(project.rootDir);
+    const artifacts: ProductionArtifactReview[] = [];
+    for (const stage of PRODUCTION_STAGES) {
+      const dir = path.join(project.rootDir, 'production', 'artifacts', stage);
+      let names: string[];
+      try {
+        names = (await readdir(dir)).filter((name) => name.endsWith('.json'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        throw error;
+      }
+      let latest: ProductionArtifactRecord | null = null;
+      for (const name of names) {
+        const record = JSON.parse(await readFile(path.join(dir, name), 'utf8')) as ProductionArtifactRecord;
+        if (record.schemaVersion !== 1 || record.stage !== stage || !record.validation?.passed) continue;
+        if (!latest || Date.parse(record.createdAt) > Date.parse(latest.createdAt)) latest = record;
+      }
+      if (!latest) continue;
+      const review = decisions[stage]?.artifactId === latest.id ? decisions[stage]! : null;
+      artifacts.push({
+        id: latest.id,
+        stage,
+        createdAt: latest.createdAt,
+        backendId: latest.backend.id,
+        backendVersion: latest.backend.version,
+        ...(latest.backend.revision ? { sourceRevision: latest.backend.revision } : {}),
+        artifactHash: latest.artifactHash,
+        data: latest.data,
+        output: latest.validation.output,
+        review,
+      });
+    }
+    const stored = await readJsonOrNull(this.reviewsPath(project.rootDir));
+    const updatedAt = stored && typeof stored === 'object' && typeof (stored as { updatedAt?: unknown }).updatedAt === 'string'
+      ? (stored as { updatedAt: string }).updatedAt
+      : null;
+    return { projectId, artifacts, updatedAt };
+  }
+
+  async recordReview(
+    projectId: string,
+    stage: ProductionStage,
+    raw: { artifactId?: unknown; decision?: unknown; note?: unknown },
+  ): Promise<ProductionReviewOverview> {
+    const artifactId = typeof raw.artifactId === 'string' ? raw.artifactId.trim() : '';
+    if (!/^[a-z0-9-]{1,120}$/.test(artifactId)) {
+      throw new ProductionBackendError('PRODUCTION_REVIEW_INVALID', 'A valid artifactId is required.', 400);
+    }
+    if (raw.decision !== 'approved' && raw.decision !== 'changes_requested') {
+      throw new ProductionBackendError('PRODUCTION_REVIEW_INVALID', 'decision must be approved or changes_requested.', 400);
+    }
+    const decision: ProductionReviewDecision = raw.decision;
+    const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 4000) : '';
+    if (decision === 'changes_requested' && !note) {
+      throw new ProductionBackendError('PRODUCTION_REVIEW_INVALID', 'A change request needs a short note.', 400);
+    }
+    const project = await this.store.getProject(projectId);
+    let record: ProductionArtifactRecord;
+    try {
+      record = JSON.parse(await readFile(
+        path.join(project.rootDir, 'production', 'artifacts', stage, `${artifactId}.json`),
+        'utf8',
+      )) as ProductionArtifactRecord;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new ProductionBackendError('PRODUCTION_ARTIFACT_NOT_FOUND', `Accepted ${stage} artifact not found: ${artifactId}`, 404);
+      }
+      throw error;
+    }
+    if (record.id !== artifactId || record.stage !== stage) {
+      throw new ProductionBackendError('PRODUCTION_ARTIFACT_NOT_FOUND', `Accepted ${stage} artifact not found: ${artifactId}`, 404);
+    }
+    const decisions = await this.readReviews(project.rootDir);
+    decisions[stage] = {
+      artifactId,
+      decision,
+      decidedAt: new Date().toISOString(),
+      ...(note ? { note } : {}),
+    };
+    await writeJsonAtomic(this.reviewsPath(project.rootDir), {
+      schemaVersion: 1,
+      updatedAt: decisions[stage]!.decidedAt,
+      decisions,
+    });
+    return this.getReviewOverview(projectId);
   }
 }
