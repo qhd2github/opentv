@@ -821,19 +821,6 @@
   border-radius: inherit;
 }
 
-.otv-gen-sheen {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    110deg,
-    transparent 20%,
-    color-mix(in srgb, var(--otv-cyan) 12%, transparent) 50%,
-    transparent 80%
-  );
-  animation: otv-gen-sheen-sweep 1.85s ease-in-out infinite;
-}
-
 /* Viewfinder Reticle Brackets */
 .otv-gen-reticle {
   position: absolute;
@@ -914,7 +901,8 @@
   align-items: center;
   justify-content: center;
   color: var(--otv-text-2);
-  animation: otv-gen-queued-breath 2.8s ease-in-out infinite;
+  /* Generation indicators stay calm: no looping blink while a job is in flight. */
+  opacity: 0.8;
 }
 
 .otv-gen-kinetic {
@@ -947,9 +935,10 @@
   position: absolute;
   left: 0;
   right: 0;
+  top: 50%;
   height: 2px;
   background: linear-gradient(90deg, transparent, var(--otv-cyan), transparent);
-  animation: otv-gen-scanline 1.6s ease-in-out infinite;
+  opacity: 0.55;
 }
 
 /* Image: shimmer canvas + focal reticle */
@@ -964,7 +953,6 @@
   align-items: center;
   justify-content: center;
   color: var(--otv-accent);
-  animation: otv-gen-reticle-pulse 1.8s ease-in-out infinite;
 }
 
 /* Audio: 7-bar live equalizer */
@@ -982,7 +970,6 @@
   border-radius: var(--otv-radius-pill);
   background: var(--otv-gold);
   transform-origin: center;
-  animation: otv-eq-bar-bounce 0.9s ease-in-out infinite;
 }
 
 .otv-eq-bar:nth-child(2) {
@@ -1038,12 +1025,7 @@
 }
 
 .otv-gen-editor-sweep {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 24px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--otv-cyan) 20%, transparent), transparent);
-  animation: otv-gen-sheen-sweep 1.5s linear infinite;
+  display: none;
 }
 
 /* Script / Director / Text: 3-line drafting shimmer skeleton */
@@ -1061,7 +1043,6 @@
   align-items: center;
   justify-content: center;
   color: var(--otv-cyan);
-  animation: otv-cube-pulse 1.8s ease-in-out infinite;
 }
 
 /* Overlay Footer Status + Progress + Cancel */
@@ -1118,10 +1099,10 @@
 .otv-gen-progress-indeterminate {
   position: absolute;
   inset: 0 auto 0 0;
-  width: 44%;
+  width: 100%;
   border-radius: var(--otv-radius-pill);
   background: linear-gradient(90deg, transparent, var(--otv-cyan), transparent);
-  animation: otv-loader-sweep 1.25s ease-in-out infinite;
+  opacity: 0.55;
 }
 
 .otv-node-gen-overlay[data-status="queued"] .otv-gen-stage-msg {
@@ -1138,7 +1119,7 @@
   height: 100%;
   border-radius: var(--otv-radius-pill);
   background: var(--otv-surface-3);
-  animation: otv-gen-queued-track-pulse 2.6s ease-in-out infinite;
+  opacity: 0.6;
 }
 
 /* ==================== CanvasSubBar Running Jobs Shimmer ==================== */
@@ -1148,17 +1129,7 @@
 }
 
 .otv-subbar-jobs-running::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    110deg,
-    transparent 20%,
-    color-mix(in srgb, var(--otv-accent) 20%, transparent) 50%,
-    transparent 80%
-  );
-  animation: otv-gen-sheen-sweep 1.6s ease-in-out infinite;
+  content: none;
 }
 
 /* ==================== Reduced Motion ==================== */

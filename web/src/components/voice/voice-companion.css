@@ -166,13 +166,11 @@
 .otv-sk-orb-blob.is-a {
   inset: 14%;
   background: var(--otv-sk-orb-blob-a);
-  animation: otvSkOrbDriftA 5.5s ease-in-out infinite;
 }
 
 .otv-sk-orb-blob.is-b {
   inset: 22% 10% 12% 24%;
   background: var(--otv-sk-orb-blob-b);
-  animation: otvSkOrbDriftB 6.8s ease-in-out infinite;
 }
 
 .otv-sk-orb-blob.is-c {

@@ -2909,14 +2909,14 @@ describe('Release agent choices and one-shot CLI execution', () => {
       assert.deepEqual(limited.args.slice(-4), ['--toolsets', mode === 'plan' ? 'todo' : 'opentv', '-z', prompt]);
     }
     const dsh = buildLocalCliInvocation({ ...options, agentId: 'deepseek-harness' });
-    assert.deepEqual(dsh.args.slice(0, -1), ['--profile', 'headless']);
+    assert.deepEqual(dsh.args.slice(0, -1), ['--profile', 'headless', '--json']);
     assert.ok(dsh.args.at(-1)?.endsWith(prompt));
     for (const modelId of ['default', 'obsolete', 'deepseek-flash']) {
       const { args } = buildLocalCliInvocation({
         ...options, agentId: 'dsh', modelId, agentInfo: { models: ['default', 'deepseek-flash'] },
         baseEnv: { OPENTV_DSH_PROFILE: 'local', OPENTV_DSH_PATCH: 'local.yml' },
       });
-      assert.deepEqual(args.slice(0, -1), ['--profile', 'local', '--patch', 'local.yml']);
+      assert.deepEqual(args.slice(0, -1), ['--profile', 'local', '--patch', 'local.yml', '--json']);
       if (modelId === 'deepseek-flash') assert.match(args.at(-1)!, /model=deepseek-flash /);
       else assert.doesNotMatch(args.at(-1)!, /model=/);
     }
@@ -2946,7 +2946,7 @@ if (args.includes('--patch')) {
   const entries = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
   const patch = entries.find(entry => entry.id === 'agent-default-model');
   if (patch?.config.model !== 'deepseek-flash' || patch.config.provider !== 'opencode-go') process.exit(2);
-  if (process.env.OPENTV_DSH_PATCH && (entries.length !== 2 || entries[0].insert[0].id !== 'fixture' ||
+  if (process.env.OPENTV_DSH_PATCH && (entries[0].insert[0].id !== 'fixture' ||
       patch.config.temperature !== 0.5)) process.exit(2);
 }
 if (args.at(-1).includes('FAIL')) {
@@ -3014,12 +3014,14 @@ if (args.at(-1).includes('FAIL')) {
         assert.equal(resumed.messages.at(-1)?.modelId, model);
       } else {
         assert.deepEqual(args.slice(0, 3), ['--profile', 'headless', '--patch']);
-        assert.equal(args.length, 5);
+        assert.equal(args.length, 6);
         assert.equal(existsSync(args[3]), false);
-        assert.match(args[4], /model=deepseek-flash /);
+        assert.equal(args[4], '--json');
+        assert.match(args[5], /model=deepseek-flash /);
         assert.deepEqual(followUpArgs.slice(0, 3), ['--profile', 'local', '--patch']);
-        assert.equal(followUpArgs.length, 5);
+        assert.equal(followUpArgs.length, 6);
         assert.equal(existsSync(followUpArgs[3]), false);
+        assert.equal(followUpArgs[4], '--json');
         assert.equal(await readFile(overlay, 'utf8'), yaml);
         await writeFile(overlay, '- insert: [private-overlay-value');
         await assert.rejects(runtime.sendMessage(project.id, session.id, { content }), /OPENTV_DSH_PATCH/);

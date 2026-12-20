@@ -591,6 +591,30 @@ export type ProviderKind =
   | 'local-video'
   | 'local-agent';
 
+/** A remote ComfyUI saved workflow normalized into a runnable OpenTV model option. */
+export interface SyncedComfyWorkflow {
+  id: string;
+  name: string;
+  path: string;
+  modality: ModelModality;
+  mode?: string;
+  defaultDurationSec?: number;
+  promptNodeId: string;
+  promptInput: string;
+  /** API-format graph ready for ComfyUI `/prompt`; the prompt field holds `{{PROMPT}}`. */
+  workflow: Record<string, unknown>;
+}
+
+/** User-managed ComfyUI API templates imported from the Local H3 settings page. */
+export type LocalWorkflowTemplateKind = 'image' | 'video' | 'reference';
+
+export interface LocalWorkflowTemplate {
+  name: string;
+  /** Raw template with {{TOKEN}} placeholders; numeric tokens make this non-JSON until substitution. */
+  text: string;
+  updatedAt: string;
+}
+
 export interface ProviderConfig {
   credentialError?: 'KEYCHAIN_UNAVAILABLE' | 'API_KEY_UNREADABLE';
   id: string;
@@ -606,6 +630,10 @@ export interface ProviderConfig {
   defaultVideoModel?: string;
   defaultAudioModel?: string;
   customModels?: ModelDescriptor[];
+  syncedWorkflows?: SyncedComfyWorkflow[];
+  syncedWorkflowsSource?: string;
+  syncedWorkflowsAt?: string;
+  workflowTemplates?: Partial<Record<LocalWorkflowTemplateKind, LocalWorkflowTemplate>>;
   notes?: string;
   updatedAt?: string;
 }

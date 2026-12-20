@@ -931,7 +931,6 @@
   stroke-linecap: round;
   stroke-dasharray: 16 44;
   pointer-events: none;
-  animation: otv-edge-flow 1.2s linear infinite;
 }
 
 .otv-connection-flow-overlay.is-reverse {

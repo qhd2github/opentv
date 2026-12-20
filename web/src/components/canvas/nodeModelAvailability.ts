@@ -210,7 +210,8 @@ export function shouldShowCatalogErrorNotice(params: {
 
 function isLocalVideoModelId(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase();
-  return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local';
+  return lower.startsWith('local/') || lower.startsWith('local-') || lower === 'minimax-h3-local' ||
+    lower.startsWith('comfy-workflow:');
 }
 
 function byokModelMatchesNodeMode(

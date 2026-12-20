@@ -1,5 +1,6 @@
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import type { LocalVideoEngine } from './local-video.ts';
+import { comfyWorkflowCatalogSource, comfyWorkflowDescriptor } from './comfyui-workflows.ts';
 
 export function buildLocalVideoModels(
   provider: ProviderConfig,
@@ -63,6 +64,7 @@ export function buildLocalVideoModels(
       aliases: ['local-h3-ref', 'local/h3-ref2va'],
       supportsAudioOutput: true,
       supportsReferenceImages: true,
+      capabilities: { maxInputImages: 9 },
       featured: true,
     },
     {
@@ -86,6 +88,15 @@ export function buildLocalVideoModels(
   ];
 
   const seen = new Set(curated.map((m) => m.id));
+  // Saved remote ComfyUI workflows that were validated as directly runnable
+  // text-to-speech pipelines appear as audio model options on this provider.
+  if (provider.syncedWorkflowsSource === comfyWorkflowCatalogSource(provider, engine)) {
+    for (const workflow of provider.syncedWorkflows ?? []) {
+      if (!workflow?.id || seen.has(workflow.id)) continue;
+      seen.add(workflow.id);
+      curated.push(comfyWorkflowDescriptor(workflow, providerId));
+    }
+  }
   for (const custom of provider.customModels ?? []) {
     if (!custom?.id || seen.has(custom.id)) continue;
     seen.add(custom.id);

@@ -35,6 +35,12 @@
       }
     },
     {
+      "files": ["server/providers/comfyui-workflows.ts"],
+      "rules": {
+        "od/no-raw-fetch": "off"
+      }
+    },
+    {
       "files": ["desktop/scripts/**/*.mjs"],
       "rules": {
         "od/no-raw-fetch": "off",

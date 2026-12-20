@@ -108,15 +108,18 @@ import { estimateTextToMediaUsd } from './media-estimate.ts';
 import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
 import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
+import { isComfyWorkflowModelId } from '../../shared/comfy-workflow-models.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
   detectLocalVideoEngine,
   generateLocalImage,
   generateLocalVideo,
+  generateLocalWorkflowMedia,
   listLocalVideoModels,
   testLocalVideoConnection,
 } from './local-video.ts';
+import { comfyWorkflowCatalogSource, discoverRemoteComfyWorkflows } from './comfyui-workflows.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
@@ -746,8 +749,10 @@ const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
 // Known incompatibilities are preflight failures. Marking a request as dispatched
 // before these checks would leave the node waiting for a job that never existed.
 function checkProviderSupport(provider: ProviderConfig, modality: ModelModality, modelId = '') {
+  const localWorkflowAudio = modality === 'audio' && isComfyWorkflowModelId(modelId);
   const unsupported = provider.kind === 'local-video'
-    ? modality === 'audio' || modality === 'text' || (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
+    ? modality === 'text' || (modality === 'audio' && !localWorkflowAudio) ||
+      (modality === 'image' && detectLocalVideoEngine(provider) === 'h3c')
     : provider.kind === 'openai-compatible' && modality === 'video'
       && !isArkVideoModel(provider.id, provider.baseUrl ?? '', modelId);
   if (unsupported) {
@@ -1141,6 +1146,10 @@ export class ProviderService {
         ...(input.defaultVideoModel !== undefined ? { defaultVideoModel: input.defaultVideoModel } : prev?.defaultVideoModel ? { defaultVideoModel: prev.defaultVideoModel } : {}),
         ...(input.defaultAudioModel !== undefined ? { defaultAudioModel: input.defaultAudioModel } : prev?.defaultAudioModel ? { defaultAudioModel: prev.defaultAudioModel } : {}),
         ...(input.customModels !== undefined ? { customModels: input.customModels } : prev?.customModels ? { customModels: prev.customModels } : {}),
+        ...(input.syncedWorkflows !== undefined ? { syncedWorkflows: input.syncedWorkflows } : prev?.syncedWorkflows ? { syncedWorkflows: prev.syncedWorkflows } : {}),
+        ...(input.syncedWorkflowsSource !== undefined ? { syncedWorkflowsSource: input.syncedWorkflowsSource } : prev?.syncedWorkflowsSource ? { syncedWorkflowsSource: prev.syncedWorkflowsSource } : {}),
+        ...(input.syncedWorkflowsAt !== undefined ? { syncedWorkflowsAt: input.syncedWorkflowsAt } : prev?.syncedWorkflowsAt ? { syncedWorkflowsAt: prev.syncedWorkflowsAt } : {}),
+        ...(input.workflowTemplates !== undefined ? { workflowTemplates: input.workflowTemplates } : prev?.workflowTemplates ? { workflowTemplates: prev.workflowTemplates } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : prev?.notes ? { notes: prev.notes } : {}),
         updatedAt: new Date().toISOString(),
       };
@@ -1532,6 +1541,57 @@ export class ProviderService {
     }
   }
 
+  /**
+   * Manual model sync for a ComfyUI-backed local-video provider: saved remote
+   * workflows that validate as text-to-speech pipelines become selectable audio
+   * models. Only directly runnable workflows are saved.
+   */
+  private async syncRemoteComfyWorkflows(provider: ProviderConfig, signal?: AbortSignal): Promise<ProviderConfig> {
+    const engine = detectLocalVideoEngine(provider);
+    const source = comfyWorkflowCatalogSource(provider, engine);
+    const syncedAt = new Date().toISOString();
+    const workflows = await discoverRemoteComfyWorkflows(provider, {
+      signal,
+      onRawWorkflows: async (entries) => {
+        // Every remote workflow source is archived, not just the converted
+        // models, so the whole library is refreshed on each manual sync.
+        const dir = path.join(path.dirname(this.configPath), 'comfy-workflows');
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          path.join(dir, 'catalog.json'),
+          JSON.stringify({ providerId: provider.id, baseUrl: provider.baseUrl, syncedAt, count: entries.length, workflows: entries }),
+          'utf8',
+        );
+      },
+    });
+    const next: ProviderConfig = {
+      ...provider,
+      syncedWorkflows: workflows,
+      syncedWorkflowsSource: source,
+      syncedWorkflowsAt: syncedAt,
+    };
+    await this.writeConfigFile((cfg) => {
+      if (!Array.isArray(cfg.providers)) return null;
+      const idx = cfg.providers.findIndex((item) => item?.id === provider.id && item.kind === 'local-video');
+      if (idx < 0) return null;
+      const current = cfg.providers[idx];
+      // The endpoint changed while discovery was in flight: never attach the
+      // old server's workflows to the new configuration.
+      if ((current.baseUrl ?? '') !== (provider.baseUrl ?? '') || (current.notes ?? '') !== (provider.notes ?? '')) {
+        return null;
+      }
+      const providers = [...cfg.providers];
+      providers[idx] = {
+        ...current,
+        syncedWorkflows: workflows,
+        syncedWorkflowsSource: source,
+        syncedWorkflowsAt: syncedAt,
+      };
+      return { ...cfg, providers };
+    });
+    return next;
+  }
+
   private async collectModelsWithWarnings(
     enabledProviders: ProviderConfig[],
     opts: CatalogQuery,
@@ -1588,8 +1648,19 @@ export class ProviderService {
           return models.map(model => ({ ...model, providerId: p.id }));
         }
         if (p.kind === 'local-video') {
-          if (opts.modality === 'text' || opts.modality === 'audio') return [];
-          return listLocalVideoModels(p);
+          if (opts.modality === 'text') return [];
+          let local = p;
+          const engine = detectLocalVideoEngine(p);
+          const canSyncComfy = engine === 'comfyui' || engine === 'freevideo';
+          if (canSyncComfy && opts.refresh && opts.retry === 'manual') {
+            try {
+              local = await this.syncRemoteComfyWorkflows(p, opts.signal);
+            } catch (error) {
+              opts.signal?.throwIfAborted();
+              reportFailure(error);
+            }
+          }
+          return listLocalVideoModels(local);
         }
         return [];
       }),
@@ -2965,12 +3036,43 @@ export class ProviderService {
     }
 
     if (provider.kind === 'local-video') {
+      if (isComfyWorkflowModelId(model.id)) {
+        const engine = detectLocalVideoEngine(provider);
+        const workflow = provider.syncedWorkflowsSource === comfyWorkflowCatalogSource(provider, engine)
+          ? provider.syncedWorkflows?.find((item) => item.id === model.id)
+          : undefined;
+        if (!workflow || workflow.modality !== 'image') {
+          throw new ModelUnavailableError(model.id, 'This ComfyUI image workflow is not synced for the current local server. Sync models again.');
+        }
+        if (!req.prompt.trim()) throw new Error('Prompt text is empty.');
+        await req.beforeDispatch?.();
+        const res = await generateLocalWorkflowMedia({
+          baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
+          apiKey: provider.apiKey,
+          notes: provider.notes,
+          workflow,
+          prompt: req.prompt,
+          referenceImages: req.referenceImages,
+          signal: req.signal,
+          onProgress: req.onProgress,
+        });
+        const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
+        return {
+          modelId: model.id,
+          providerId: provider.id,
+          predictionId: res.predictionId,
+          estimatedCostUsd: 0,
+          outputs,
+        };
+      }
       const res = await generateLocalImage({
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
         notes: provider.notes,
+        workflowTemplate: provider.workflowTemplates?.image?.text,
         model: model.id,
         prompt: req.prompt,
+        negativePrompt: req.negativePrompt,
         aspectRatio: req.aspectRatio,
         resolution: req.resolution, referenceImages: req.referenceImages,
         signal: req.signal,
@@ -3011,7 +3113,9 @@ export class ProviderService {
     const referenceOnly = videoMode === 'reference-to-video';
     const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
     const singleInput = provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang';
-    if (referenceOnly && (singleInput || engine === 'comfyui' || engine === 'freevideo') && (req.referenceImages?.length ?? 0) > 1) {
+    const multiReferenceSupport = model.supportsReferenceImages === true &&
+      (model.capabilities?.maxInputImages ?? 0) > 1;
+    if (referenceOnly && (singleInput || ((engine === 'comfyui' || engine === 'freevideo') && !multiReferenceSupport)) && (req.referenceImages?.length ?? 0) > 1) {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
@@ -3181,10 +3285,42 @@ export class ProviderService {
     }
 
     if (provider.kind === 'local-video') {
+      if (isComfyWorkflowModelId(model.id)) {
+        const engine = detectLocalVideoEngine(provider);
+        const workflow = provider.syncedWorkflowsSource === comfyWorkflowCatalogSource(provider, engine)
+          ? provider.syncedWorkflows?.find((item) => item.id === model.id)
+          : undefined;
+        if (!workflow || workflow.modality !== 'video') {
+          throw new ModelUnavailableError(model.id, 'This ComfyUI video workflow is not synced for the current local server. Sync models again.');
+        }
+        if (!req.prompt.trim()) throw new Error('Prompt text is empty.');
+        await req.beforeDispatch?.();
+        const res = await generateLocalWorkflowMedia({
+          baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
+          apiKey: provider.apiKey,
+          notes: provider.notes,
+          workflow,
+          prompt: req.prompt,
+          durationSec: req.duration,
+          referenceImages: req.referenceImages,
+          signal: req.signal,
+          onProgress: req.onProgress,
+        });
+        const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
+        return {
+          modelId: model.id,
+          providerId: provider.id,
+          predictionId: res.predictionId,
+          estimatedCostUsd: 0,
+          outputs,
+        };
+      }
       const res = await generateLocalVideo({
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
         apiKey: provider.apiKey,
         notes: provider.notes,
+        workflowTemplate: provider.workflowTemplates?.video?.text,
+        referenceWorkflowTemplate: provider.workflowTemplates?.reference?.text,
         model: model.id,
         prompt: req.prompt,
         image,
@@ -3222,7 +3358,7 @@ export class ProviderService {
       audioTrackKind: req.audioTrackKind,
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
-    checkProviderSupport(provider, 'audio');
+    checkProviderSupport(provider, 'audio', model.id);
     if (provider.kind === 'fal' || provider.kind === 'wavespeed') {
       if (req.voice?.trim() || model.capabilities?.voiceRequired) {
         throw new ModelUnavailableError(model.id, 'Cannot verify the selected voice. 无法核实当前音色，请更换模型。');
@@ -3297,7 +3433,7 @@ export class ProviderService {
       if (mode && mode !== 'text-to-speech') throw new ModelUnavailableError(model.id, `TTS cannot generate ${mode}.`);
       const { voice, blocked } = speechVoiceState(model, { voiceId: req.voice });
       if (blocked) throw new ModelUnavailableError(model.id, `Invalid TTS voice for ${model.id}. 请选择该模型支持的音色。`);
-      if (!req.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+      if (!req.prompt.trim()) throw new Error('Speech text is empty.');
       await req.beforeDispatch?.();
       const speech = await generateCompatibleSpeech({
         baseUrl: provider.baseUrl,
@@ -3352,6 +3488,40 @@ export class ProviderService {
       });
       const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
+      return {
+        modelId: model.id,
+        providerId: provider.id,
+        predictionId: res.predictionId,
+        estimatedCostUsd: 0,
+        outputs,
+      };
+    }
+
+    if (provider.kind === 'local-video') {
+      const engine = detectLocalVideoEngine(provider);
+      const workflows = provider.syncedWorkflowsSource === comfyWorkflowCatalogSource(provider, engine)
+        ? provider.syncedWorkflows ?? []
+        : [];
+      const workflow = workflows.find((item) => item.id === model.id);
+      if (!workflow) {
+        throw new ModelUnavailableError(model.id, 'This ComfyUI workflow model is not synced for the current local server. Sync models again.');
+      }
+      if (engine !== 'comfyui' && engine !== 'freevideo') {
+        throw new ModelUnavailableError(model.id, 'This audio workflow requires the ComfyUI engine.');
+      }
+      if (!req.prompt.trim()) throw new Error('Speech text is empty. 请先填写台词。');
+      await req.beforeDispatch?.();
+      const res = await generateLocalWorkflowMedia({
+        baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
+        apiKey: provider.apiKey,
+        notes: provider.notes,
+        workflow,
+        prompt: req.prompt,
+        durationSec: req.duration,
+        signal: req.signal,
+        onProgress: req.onProgress,
+      });
+      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
       return {
         modelId: model.id,
         providerId: provider.id,

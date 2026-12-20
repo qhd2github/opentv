@@ -793,6 +793,9 @@ export function buildDshHeadlessArgs(opts: BuildDshHeadlessArgsOptions): string[
   const taskText =
     directives.length > 0 ? `[${BRAND.displayName} Context: ${directives.join(' | ')}]\n${prompt}` : prompt;
 
-  args.push(taskText);
+  // Launcher flags (--profile / --patch) must come before app flags. JSONL
+  // exposes tool progress before the final answer; without it the one-shot CLI
+  // stays silent for the whole agent loop and OpenTV only shows "connecting".
+  args.push('--json', taskText);
   return args;
 }

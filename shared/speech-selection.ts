@@ -1,11 +1,14 @@
 import type { CanvasNodeData, ModelDescriptor } from './types.ts';
+import { isComfyWorkflowModelId } from './comfy-workflow-models.ts';
 
 export type SpeechData = Pick<CanvasNodeData, 'model' | 'providerId' | 'mode' | 'audioTrackKind' | 'voiceId' |
   'speakerVoice' | 'voiceSource' | 'previousVoice' | 'takeHistory' | 'outputAssets'>;
 
 export function canUseBuiltInVoice(model?: ModelDescriptor) {
   const caps = model?.capabilities;
-  return model?.providerKind === 'openai-compatible' && !caps?.voices?.length && !caps?.defaultVoice && !caps?.voiceRequired;
+  const keylessProvider = model?.providerKind === 'openai-compatible' ||
+    (model?.providerKind === 'local-video' && isComfyWorkflowModelId(model.id));
+  return Boolean(keylessProvider) && !caps?.voices?.length && !caps?.defaultVoice && !caps?.voiceRequired;
 }
 
 // Editing preserves existing IDs, including a voice whose catalog is unavailable.

@@ -81,6 +81,13 @@
   font-family: inherit;
 }
 
+.otv-sc-search-input::-webkit-search-cancel-button,
+.otv-sc-search-input::-webkit-search-decoration {
+  display: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .otv-sc-nav-empty {
   display: flex;
   flex-direction: column;

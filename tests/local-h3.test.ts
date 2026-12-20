@@ -32,6 +32,7 @@ import {
   clearLocalH3DoctorCache,
   computeH3NcnnDimensions,
   detectLocalVideoEngine,
+  generateLocalImage,
   generateLocalVideo,
   hasH3NcnnWeights,
   listLocalVideoModels,
@@ -41,6 +42,7 @@ import {
 } from '../server/providers/local-video.ts';
 
 const execFileAsync = promisify(execFile);
+const testProcessEnv = process.env;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -288,7 +290,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     ] as const) {
       const { stdout } = await execFileAsync(process.execPath, [
         '--import', pathToFileURL(preload).href, path.join(scripts, 'doctor-h3.mjs'), '--json', '--install-dir', root,
-      ], { env: { ...process.env, OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
+      ], { env: { ...testProcessEnv, OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName, TEST_ARCH: arch, TEST_RELEASE: release, TEST_RAM: ram } });
       const report = JSON.parse(stdout) as LocalH3DoctorReport;
       assert.equal(report.services.find(service => service.engine === 'h3c')?.installed, eligible);
       assert.equal(report.canRunLocally, eligible);
@@ -496,7 +498,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       no_proxy: 'localhost', SSL_CERT_FILE: 'company.pem', requests_ca_bundle: 'company.pem',
     };
     t.mock.property(process, 'env', {
-      ...process.env, ...network, OPENTV_TOKEN: 'private', NODE_OPTIONS: 'private', ELECTRON_RUN_AS_NODE: '1',
+      ...testProcessEnv, ...network, OPENTV_TOKEN: 'private', NODE_OPTIONS: 'private', ELECTRON_RUN_AS_NODE: '1',
     });
     let engine: ChildProcess | undefined;
     let launches = 0;
@@ -595,7 +597,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const cfg = path.join(home, '.opentv', 'test', 'config.json');
     await mkdir(cfg + '.lock', { recursive: true });
     const registration = execFileAsync(process.execPath, ['scripts/local-h3/register-h3.mjs'], {
-      cwd: REPO_ROOT, env: { ...process.env, HOME: home, USERPROFILE: home, OPENTV_CONFIG_PATH: '', OPENTV_API_ENV: 'test' },
+      cwd: REPO_ROOT, env: { ...testProcessEnv, HOME: home, USERPROFILE: home, OPENTV_CONFIG_PATH: '', OPENTV_API_ENV: 'test' },
     });
     await delay(400);
     await writeFile(cfg, JSON.stringify({ providers: [{ id: 'other', apiKey: 'preserved' }] }));
@@ -634,7 +636,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
       execFileAsync('bash', ['scripts/local-h3/start-h3.sh', '--engine', 'h3c', ...args], {
         cwd: REPO_ROOT, timeout: 10_000,
         env: {
-          ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, FREE_GB: String(freeGb),
+          ...testProcessEnv, HOME: home, PATH: `${home}:${testProcessEnv.PATH}`, FREE_GB: String(freeGb),
           OPENTV_CONFIG_PATH: path.join(home, 'config.json'), NODE_OPTIONS: `--import="${preload}"`,
         },
       });
@@ -666,7 +668,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     const setup = ['scripts/local-h3/setup-h3.sh', '--install-dir', home, '--build-only'];
     await assert.rejects(execFileAsync('bash', setup, {
       cwd: REPO_ROOT, timeout: 10_000,
-      env: { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, OPENTV_CONFIG_PATH: path.join(home, 'config.json') },
+      env: { ...testProcessEnv, HOME: home, PATH: `${home}:${testProcessEnv.PATH}`, OPENTV_CONFIG_PATH: path.join(home, 'config.json') },
     }), { code: 22, stdout: /编译或启动检查失败/ });
     const calls = await readFile(path.join(home, 'calls'), 'utf8');
     const revision = calls.match(/fetch --depth 1 https:\/\/github\.com\/antirez\/h3\.c\.git ([a-f0-9]{40})\n/)?.[1];
@@ -994,6 +996,10 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(testRes.modelCount, 3);
 
     const progressMsgs: string[] = [];
+    // ProviderService boots the repo's .env.local; isolate this built-in workflow
+    // round-trip from any custom workflow configured for the developer machine.
+    const previousWorkflow = testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW;
+    delete testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW;
     const genRes = await generateLocalVideo({
       baseUrl,
       notes: 'engine=freevideo',
@@ -1009,6 +1015,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
         progressMsgs.push(msg);
       },
     });
+    if (previousWorkflow !== undefined) testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW = previousWorkflow;
 
     assert.equal(uploadCount, 2);
     assert.ok(historyCalls >= 2);
@@ -1018,6 +1025,206 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
     assert.equal(genRes.outputs[0].mimeType, 'video/mp4');
     assert.deepEqual(genRes.outputs[0].buffer, SYNTHETIC_MP4);
     assert.ok(progressMsgs.length >= 2);
+  });
+
+  it('Uses a custom JSON workflow for ComfyUI text-to-image without changing the video workflow', async () => {
+    const captured: {
+      workflow: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> | null;
+    } = { workflow: null };
+
+    const { baseUrl } = await startMockServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/prompt') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          captured.workflow = JSON.parse(Buffer.concat(chunks).toString('utf8')).prompt;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ prompt_id: 'image-prompt-42' }));
+        });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/history/image-prompt-42') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          'image-prompt-42': {
+            status: { status_str: 'success', completed: true },
+            outputs: {
+              '9': {
+                images: [{ filename: 'opentv_t2i.png', subfolder: '', type: 'output' }],
+              },
+            },
+          },
+        }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/view') {
+        assert.equal(url.searchParams.get('filename'), 'opentv_t2i.png');
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(SYNTHETIC_PNG);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    const dir = await makeTempDir('opentv-image-workflow-');
+    const workflowPath = path.join(dir, 'text-to-image.json');
+    await writeFile(workflowPath, JSON.stringify({
+      '1': {
+        class_type: 'CheckpointLoaderSimple',
+        inputs: { ckpt_name: 'mock-checkpoint.safetensors' },
+      },
+      '2': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: '{{PROMPT}}', clip: ['1', 1] },
+      },
+      '3': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: '{{NEGATIVE_PROMPT}}', clip: ['1', 1] },
+      },
+      '4': {
+        class_type: 'EmptyLatentImage',
+        inputs: { width: '__WIDTH__', height: '__HEIGHT__', batch_size: 1 },
+      },
+      '5': {
+        class_type: 'KSampler',
+        inputs: { seed: '__SEED__', model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0] },
+      },
+      '6': {
+        class_type: 'SaveImage',
+        inputs: { images: ['5', 0], filename_prefix: 'opentv_t2i' },
+      },
+    }).replace(/"__(WIDTH|HEIGHT|SEED)__"/g, '{{$1}}'));
+    const previous = testProcessEnv.OPENTV_LOCAL_H3_IMAGE_WORKFLOW;
+    testProcessEnv.OPENTV_LOCAL_H3_IMAGE_WORKFLOW = workflowPath;
+    try {
+      const result = await generateLocalImage({
+        baseUrl,
+        notes: 'engine=comfyui',
+        model: 'local/minimax-h3-image',
+        prompt: 'A neon street after rain, "cinematic"',
+        negativePrompt: 'text, watermark',
+        aspectRatio: '16:9',
+        resolution: '720p',
+        seed: 4242,
+      });
+      assert.equal(result.outputs.length, 1);
+      assert.equal(result.outputs[0].mimeType, 'image/png');
+      assert.deepEqual(result.outputs[0].buffer, SYNTHETIC_PNG);
+      const workflow = captured.workflow;
+      assert.ok(workflow !== null);
+      assert.equal(workflow['2'].inputs?.text, 'A neon street after rain, "cinematic"');
+      assert.equal(workflow['3'].inputs?.text, 'text, watermark');
+      assert.equal(workflow['4'].inputs?.width, 1280);
+      assert.equal(workflow['4'].inputs?.height, 720);
+      assert.equal(workflow['5'].inputs?.seed, 4242);
+      assert.equal(workflow['1'].inputs?.ckpt_name, 'mock-checkpoint.safetensors');
+    } finally {
+      if (previous === undefined) delete testProcessEnv.OPENTV_LOCAL_H3_IMAGE_WORKFLOW;
+      else testProcessEnv.OPENTV_LOCAL_H3_IMAGE_WORKFLOW = previous;
+    }
+  });
+
+  it('Wires the uploaded first frame into a custom ComfyUI video workflow and rejects templates that would ignore it', async () => {
+    let captured: Record<string, { class_type?: string; inputs?: Record<string, unknown> }> | null = null;
+    let historyCalls = 0;
+    const { baseUrl } = await startMockServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/upload/image') {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: 'uploaded_first.png', subfolder: '' }));
+        });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/prompt') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          captured = JSON.parse(Buffer.concat(chunks).toString('utf8')).prompt;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ prompt_id: 'video-frame-42' }));
+        });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/history/video-frame-42') {
+        historyCalls++;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (historyCalls === 1) {
+          res.end('{}');
+          return;
+        }
+        res.end(JSON.stringify({
+          'video-frame-42': {
+            status: { status_str: 'success', completed: true },
+            outputs: { '9': { gifs: [{ filename: 'out.mp4', subfolder: '', type: 'output' }] } },
+          },
+        }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/view') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(SYNTHETIC_MP4);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    const dir = await makeTempDir('opentv-video-workflow-');
+    const workflowPath = path.join(dir, 'video.json');
+    const template = {
+      '4': {
+        class_type: 'MiniMaxH3ImageToVideo',
+        inputs: { prompt: '{{PROMPT}}', width: 1280, height: 720, length: 124 },
+      },
+    };
+    await writeFile(workflowPath, JSON.stringify(template));
+    const previous = testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW;
+    testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW = workflowPath;
+    try {
+      await assert.rejects(
+        () =>
+          generateLocalVideo({
+            baseUrl,
+            notes: 'engine=comfyui',
+            model: 'local/minimax-h3-fl2va',
+            prompt: 'test first-frame wiring',
+            image: SYNTHETIC_PNG,
+          }),
+        /\{\{FIRST_FRAME\}\}/,
+      );
+      assert.equal(captured, null);
+
+      await writeFile(
+        workflowPath,
+        JSON.stringify({
+          ...template,
+          '4': {
+            ...template['4'],
+            inputs: { ...template['4'].inputs, first_frame: ['2', 0] },
+          },
+          '2': { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+        }),
+      );
+      const result = await generateLocalVideo({
+        baseUrl,
+        notes: 'engine=comfyui',
+        model: 'local/minimax-h3-fl2va',
+        prompt: 'test first-frame wiring',
+        image: SYNTHETIC_PNG,
+      });
+      assert.equal(result.outputs.length, 1);
+      assert.ok(captured !== null);
+      const workflow = captured as Record<string, { class_type?: string; inputs?: Record<string, unknown> }>;
+      assert.equal(workflow['2'].inputs?.image, 'uploaded_first.png');
+      assert.deepEqual(workflow['4'].inputs?.first_frame, ['2', 0]);
+    } finally {
+      if (previous === undefined) delete testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW;
+      else testProcessEnv.OPENTV_LOCAL_H3_WORKFLOW = previous;
+    }
   });
 
   it('Completes SGLang /v1/videos async polling round-trip', async () => {
@@ -1298,7 +1505,7 @@ describe('Local MiniMax H3 Deployment & Provider Suite', () => {
         'const sizeVal = args[args.indexOf("-s") + 1] || "";',
         'const [w, h] = sizeVal.split(",").map(Number);',
         'if (!Number.isFinite(w) || !Number.isFinite(h) || w % 32 !== 0 || h % 32 !== 0) process.exit(4);',
-        'if (!process.env.H3_WEIGHT_TMPDIR) process.exit(5);',
+      'if (!process.env.H3_WEIGHT_TMPDIR) process.exit(5);',
         'if (outIdx < 0 || !args[outIdx + 1]) process.exit(2);',
         `writeFileSync(args[outIdx + 1], Buffer.from(${JSON.stringify([...SYNTHETIC_WEBM])}));`,
         'console.error("[mvk-info] noisy startup line");',

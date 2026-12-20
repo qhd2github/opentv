@@ -11,6 +11,7 @@ export type ExternalHttpEngine = 'tela' | 'sglang' | 'comfyui';
 interface LocalH3ExternalServerPanelProps {
   copy: LocalH3ExternalServerCopy;
   initialUrl?: string;
+  initialEngine?: ExternalHttpEngine;
   connecting: boolean;
   onConnect: (input: { baseUrl: string; engine: ExternalHttpEngine; apiKey?: string }) => Promise<boolean>;
 }
@@ -28,17 +29,26 @@ const PRESETS: Array<{
 export function LocalH3ExternalServerPanel({
   copy,
   initialUrl,
+  initialEngine,
   connecting,
   onConnect,
 }: LocalH3ExternalServerPanelProps) {
+  const defaultEngine = initialEngine ?? 'tela';
   const [expanded, setExpanded] = useState(false);
-  const [url, setUrl] = useState(initialUrl || 'http://127.0.0.1:8765');
-  const [engine, setEngine] = useState<ExternalHttpEngine>('tela');
+  const [url, setUrl] = useState(
+    initialUrl || PRESETS.find((preset) => preset.engine === defaultEngine)?.url || 'http://127.0.0.1:8765',
+  );
+  const [engine, setEngine] = useState<ExternalHttpEngine>(defaultEngine);
   const [apiKey, setApiKey] = useState('');
 
   const handlePreset = (nextEngine: ExternalHttpEngine, nextUrl: string) => {
+    const presetPressed = PRESETS.find((preset) => preset.engine === nextEngine && preset.url === nextUrl);
     setEngine(nextEngine);
-    setUrl(nextUrl);
+    // Presets fill an empty/default address. Never replace a saved custom endpoint just by
+    // re-selecting its engine (for example a remote ComfyUI server).
+    if (presetPressed && (!url.trim() || PRESETS.some((preset) => preset.url === url.trim()))) {
+      setUrl(nextUrl);
+    }
   };
 
   const handleSubmit = async () => {

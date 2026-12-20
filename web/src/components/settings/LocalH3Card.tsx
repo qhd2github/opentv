@@ -27,12 +27,14 @@ import {
   getLocalH3EngineModeCopy,
   getLocalH3ExternalServerCopy,
   getLocalH3SystemRequirementsCopy,
+  getLocalH3WorkflowTemplatesCopy,
 } from '../../i18n/local-h3';
 import { useAppStore } from '../../store/useAppStore';
 import { formatUserError } from '../../utils/errorDisplay';
 import { trackUiClick } from '../../tracking/tracert';
 import { LocalH3EngineModePanel } from './LocalH3EngineModePanel';
 import { LocalH3ExternalServerPanel, type ExternalHttpEngine } from './LocalH3ExternalServerPanel';
+import { LocalWorkflowTemplatesPanel } from './LocalWorkflowTemplatesPanel';
 
 type LocalH3LaunchLogState = Awaited<ReturnType<typeof api.getLocalH3Logs>>;
 
@@ -48,6 +50,7 @@ export function LocalH3Card() {
   const requirementsCopy = getLocalH3SystemRequirementsCopy(locale);
   const engineCopy = getLocalH3EngineModeCopy(locale);
   const externalCopy = getLocalH3ExternalServerCopy(locale);
+  const workflowTemplatesCopy = getLocalH3WorkflowTemplatesCopy(locale);
 
   const [report, setReport] = useState<LocalH3DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,6 +137,10 @@ export function LocalH3Card() {
   }, [launchState?.running, loadLaunchLogs, loadStatus]);
 
   const localProvider = providers.find((p) => p.kind === 'local-video' && p.enabled);
+  const localProviderEngine = (() => {
+    const match = /(?:^|;)\s*engine=(comfyui|sglang|tela)\b/i.exec(localProvider?.notes ?? '');
+    return match ? (match[1].toLowerCase() as ExternalHttpEngine) : undefined;
+  })();
   const runningService = report?.services.find((s) => s.running);
   const h3cService = report?.services.find((s) => s.engine === 'h3c');
   const h3NcnnService = report?.services.find((s) => s.engine === 'h3-ncnn');
@@ -505,15 +512,21 @@ export function LocalH3Card() {
       {/* Quick-connect existing BYO local / LAN HTTP server (Tela / SGLang / ComfyUI) */}
       {report && (
         <LocalH3ExternalServerPanel
+          key={`${localProvider?.baseUrl ?? ''}|${localProviderEngine ?? ''}`}
           copy={externalCopy}
           initialUrl={
             localProvider?.baseUrl && /^https?:\/\//i.test(localProvider.baseUrl)
               ? localProvider.baseUrl
               : report.services.find((s) => s.engine === 'tela' && s.running)?.endpoint
           }
+          initialEngine={localProviderEngine}
           connecting={connecting}
           onConnect={handleExternalConnect}
         />
+      )}
+
+      {localProvider && localProviderEngine === 'comfyui' && (
+        <LocalWorkflowTemplatesPanel provider={localProvider} copy={workflowTemplatesCopy} />
       )}
 
       {report && (issue || isEngineReadyMissingWeights || showNcnnGuidance) && (

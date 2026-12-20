@@ -66,16 +66,14 @@ test('DSH cmd shim resolves to Node with literal config and prompt arguments', a
 const launcher = process.platform === 'win32' ? 'a cmd-only PATH' : 'a POSIX executable';
 for (const modelId of ['deepseek-v4.1-flash', 'default']) {
   test(`DSH sends a message through ${launcher} with ${modelId}`, async t => {
-    const { send } = await fixture(t, 'dsh', `
+const { send } = await fixture(t, 'dsh', `
 if (args.includes('--dump-config')) {
   console.log('- id: agent-default-model\\n  config: {provider: opencode-go}');
 } else if (args.includes('--profile') && args.at(-1).includes('Create two nodes')) {
   const patch = args.indexOf('--patch');
-  if (patch === -1) console.log('default');
-  else {
-    const [entry] = JSON.parse(require('node:fs').readFileSync(args[patch + 1], 'utf8'));
-    console.log(entry.config.provider + '/' + entry.config.model);
-  }
+  const entries = patch === -1 ? [] : JSON.parse(require('node:fs').readFileSync(args[patch + 1], 'utf8'));
+  const entry = entries.find(row => row.id === 'agent-default-model');
+  console.log(entry ? entry.config.provider + '/' + entry.config.model : 'default');
 }
 `);
     assert.equal(await send(modelId), modelId === 'default' ? 'default' : 'opencode-go/deepseek-v4.1-flash');
@@ -88,8 +86,14 @@ if (args.includes('--dump-config')) {
   console.log('- id: agent-default-model\\n  config: ' + (process.env.PROFILE_CONFIG || '{provider: opencode-go}'));
 } else if (args.includes('--patch')) {
   const entries = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1], 'utf8'));
-  const {provider, model} = entries.find(row => row.id === 'agent-default-model').config;
-  console.log(provider + '/' + model);
+  const row = entries.find(row => row.id === 'agent-default-model');
+  if (row) {
+    const {provider, model} = row.config;
+    console.log(provider + '/' + model);
+  } else if (process.env.MISSING_PROVIDER) {
+    console.error('$.provider missing required value');
+    process.exitCode = 1;
+  } else console.log('unpatched');
 } else if (process.env.MISSING_PROVIDER) {
   console.error('$.provider missing required value');
   process.exitCode = 1;

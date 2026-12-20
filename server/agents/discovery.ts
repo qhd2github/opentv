@@ -2,7 +2,7 @@ import { BRAND } from '../../shared/brand.ts';
 import { searchDirs } from '../toolchain.ts';
 import { buildExternalAgentEnv } from './environment.ts';
 import { ensureMacOsIsolatedKeychain } from './macos-isolated-keychain.ts';
-import { agentInvocation, type AgentInvocation } from './invocation.ts';
+import { agentInvocation, dshDesktopCliCandidates, type AgentInvocation } from './invocation.ts';
 export { agentInvocation, type AgentInvocation } from './invocation.ts';
 import { spawnManaged as spawn } from '../child-processes.ts';
 import { execFileSync, type ChildProcess } from 'node:child_process';
@@ -527,18 +527,25 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
 }
 
 export async function resolveCliBinary(bin: string, aliases: string[] = []): Promise<string | null> {
+  const env = process.env;
   const names = [bin, ...aliases];
   const suffixes = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
 
   for (const name of names) {
-    const envOverride = process.env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_BIN`];
+    const envOverride = env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_BIN`];
     if (envOverride && (await isExecutableFile(envOverride))) return envOverride;
     if (path.isAbsolute(name) && (await isExecutableFile(name))) {
       return name;
     }
   }
 
-  const dirs = searchDirs(process.env);
+  if (names.includes('dsh')) {
+    for (const candidate of dshDesktopCliCandidates(env)) {
+      if (await isExecutableFile(candidate)) return candidate;
+    }
+  }
+
+  const dirs = searchDirs(env);
   for (const name of names) {
     for (const dir of dirs) {
       for (const suffix of suffixes) {

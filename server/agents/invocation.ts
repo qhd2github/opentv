@@ -7,6 +7,25 @@ export type AgentInvocation = {
   spawnOptions?: { windowsVerbatimArguments?: true; env?: NodeJS.ProcessEnv };
 };
 
+const processEnv = process.env;
+
+/**
+ * The installed DeepSeek Harness desktop app bundles its CLI under its
+ * per-user program directory. It does not add that directory to PATH, so a
+ * fresh OpenTV install must look for the official launcher itself.
+ */
+export function dshDesktopCliCandidates(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'win32') return [];
+  const suffix = path.join('DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd');
+  return [...new Set([
+    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs', suffix) : '',
+    env.ProgramFiles ? path.join(env.ProgramFiles, suffix) : '',
+  ].filter(Boolean))];
+}
+
 const WINDOWS_BATCH_RE = /\.(?:cmd|bat)$/i;
 const NODE_FLAG_RE = /^--?[a-zA-Z0-9][\w-]*(?:=[\w.,:@/+-]*)?$/;
 const SHIM_SCRIPT_RE = /^%(?:~dp0|dp0%)\\?(.+)$/i;
@@ -51,12 +70,21 @@ async function isFile(file: string): Promise<boolean> {
   }
 }
 
+// Electron exposes files inside app.asar through its patched fs, but OpenTV's
+// plain Node process only sees the archive itself. The official DSH launcher
+// points at a JS entry inside the archive, so verify the archive exists.
+async function isFileOrAsarMember(file: string): Promise<boolean> {
+  if (await isFile(file)) return true;
+  const archive = /^(.*?\.asar)(?:[\\/]|$)/i.exec(file)?.[1];
+  return archive ? isFile(archive) : false;
+}
+
 // The packaged Windows app is a GUI binary, so a script run by it has no
 // console. Native CLIs it starts (codex.exe) then get a new visible console,
 // shown by Windows Terminal. Prefer the console node.exe the shim would use.
 async function windowsConsoleNode(): Promise<string | undefined> {
   if (process.platform !== 'win32') return undefined;
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+  for (const dir of (processEnv.PATH ?? '').split(path.delimiter)) {
     const candidate = dir.trim() && path.isAbsolute(dir.trim()) ? path.join(dir.trim(), 'node.exe') : '';
     if (candidate && await isFile(candidate)) return candidate;
   }
@@ -119,6 +147,40 @@ async function resolveCmdShim(
   return found;
 }
 
+/**
+ * Recognize the official DSH desktop launcher (`dsh.cmd`). It switches the
+ * Electron executable into Node mode and runs the CLI entry inside app.asar.
+ * cmd.exe cannot pass the large multiline prompts through safely, so resolve
+ * the same official executable and script into a direct, argument-array spawn.
+ */
+async function resolveElectronCliShim(shim: string, source: string): Promise<AgentInvocation | null> {
+  if (!/^\s*set\s+"ELECTRON_RUN_AS_NODE=1"\s*$/im.test(source)) return null;
+  let found: AgentInvocation | null = null;
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.includes('%*') || /^\s*@?\s*(?:rem\b|::|echo\b)/i.test(line)) continue;
+    const segment = line.slice(line.lastIndexOf('&', line.lastIndexOf('%*')) + 1);
+    const tokens = batchTokens(segment);
+    const end = tokens.findIndex((token) => !token.quoted && token.text === '%*');
+    if (end < 1) continue;
+    const scriptIndex = tokens.slice(0, end).findIndex((token) => token.quoted && /\.[cm]?js$/i.test(token.text));
+    if (scriptIndex < 1) continue;
+    const electronPath = resolveShimPath(shim, tokens[0]);
+    const scriptPath = resolveShimPath(shim, tokens[scriptIndex]);
+    if (!electronPath || !scriptPath || !/\.exe$/i.test(electronPath)) continue;
+    if (!(await isFile(electronPath)) || !(await isFileOrAsarMember(scriptPath))) continue;
+    const flags = tokens.slice(1, scriptIndex).map((token) => token.text);
+    if (flags.some((flag) => !NODE_FLAG_RE.test(flag))) continue;
+    const candidate: AgentInvocation = {
+      bin: electronPath,
+      args: [...flags, scriptPath],
+      spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } },
+    };
+    if (found && JSON.stringify(found) !== JSON.stringify(candidate)) return null;
+    found = candidate;
+  }
+  return found;
+}
+
 const CMD_META_RE = /([()\][%!^"`<>&|;, *?])/g;
 const escapeCmdCommand = (value: string) => value.replace(CMD_META_RE, '^$1');
 function escapeCmdArgument(value: string) {
@@ -136,11 +198,16 @@ export async function agentInvocation(
   // npm's own npx.cmd uses %NPX_CLI_JS%, unlike generated cmd-shim wrappers.
   const npmScript = path.join(path.dirname(bin), 'node_modules', 'npm', 'bin', 'npx-cli.js');
   const node = path.join(path.dirname(bin), 'node.exe');
+  const source = await readFile(bin, 'utf8');
+  if (path.basename(bin).toLowerCase() === 'dsh.cmd') {
+    const electron = await resolveElectronCliShim(bin, source);
+    if (electron) return { ...electron, args: [...electron.args, ...args] };
+  }
   const shim: CmdShimTarget | null = path.basename(bin).toLowerCase() === 'npx.cmd' && await isFile(npmScript)
     ? { kind: 'node', target: npmScript, nodeArgs: [], nodeBin: await isFile(node) ? node : undefined }
-    : await resolveCmdShim(bin, await readFile(bin, 'utf8'));
+    : await resolveCmdShim(bin, source);
   if (shim?.kind === 'node') {
-    const electron = !shim.nodeBin && (process.versions.electron || process.env.ELECTRON_RUN_AS_NODE === '1');
+    const electron = !shim.nodeBin && (process.versions.electron || processEnv.ELECTRON_RUN_AS_NODE === '1');
     const nodeBin = shim.nodeBin ?? (electron ? await windowsConsoleNode() : undefined);
     return {
       bin: nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args],
@@ -149,7 +216,7 @@ export async function agentInvocation(
   }
   if (shim?.kind === 'exe') return { bin: shim.target, args };
   if (options.allowShell) {
-    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    const comspec = processEnv.ComSpec || processEnv.COMSPEC || 'cmd.exe';
     if ([bin, ...args].some((value) => /[\r\n\0%!^]/.test(value))) {
       throw new Error(`Unsupported CLI shim ${path.basename(bin)}; use the official executable`);
     }

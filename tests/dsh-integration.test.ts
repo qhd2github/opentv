@@ -161,7 +161,7 @@ describe('DSH Recovery Helper (server/agents/dsh-recovery.ts)', () => {
       prompt: 'Create a 3-shot short drama',
       env: {},
     });
-    assert.deepEqual(basic, ['--profile', 'headless', 'Create a 3-shot short drama']);
+    assert.deepEqual(basic, ['--profile', 'headless', '--json', 'Create a 3-shot short drama']);
 
     const overridden = buildDshHeadlessArgs({
       prompt: 'Build motion comic',
@@ -179,9 +179,10 @@ describe('DSH Recovery Helper (server/agents/dsh-recovery.ts)', () => {
       '--patch',
       '/tmp/custom.patch.yml',
     ]);
-    assert.ok(overridden[4]?.includes('mode=plan'));
-    assert.ok(overridden[4]?.includes('model=deepseek-v4.1-flash'));
-    assert.ok(overridden[4]?.includes('Build motion comic'));
+    assert.equal(overridden[4], '--json');
+    assert.ok(overridden[5]?.includes('mode=plan'));
+    assert.ok(overridden[5]?.includes('model=deepseek-v4.1-flash'));
+    assert.ok(overridden[5]?.includes('Build motion comic'));
   });
 });
 

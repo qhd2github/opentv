@@ -30,8 +30,10 @@ export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttp
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { LocalH3DoctorReport, ModelDescriptor, ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
+import type { LocalH3DoctorReport, LocalWorkflowTemplateKind, ModelDescriptor, ProviderConfig, ProviderTestResult, SyncedComfyWorkflow } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
+
+const processEnv = process.env;
 
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
@@ -47,6 +49,10 @@ export interface LocalVideoGenerationOptions {
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
+  /** Raw API template imported from the settings page; falls back to OPENTV_LOCAL_H3_WORKFLOW. */
+  workflowTemplate?: string;
+  /** Reference-to-video template; falls back to OPENTV_LOCAL_H3_REFERENCE_WORKFLOW. */
+  referenceWorkflowTemplate?: string;
   model: string;
   prompt: string;
   image?: string | Buffer;
@@ -64,6 +70,8 @@ export interface LocalImageGenerationOptions {
   baseUrl?: string;
   apiKey?: string;
   notes?: string;
+  /** Raw image API template imported from the settings page; falls back to OPENTV_LOCAL_H3_IMAGE_WORKFLOW. */
+  workflowTemplate?: string;
   model: string;
   prompt: string;
   negativePrompt?: string;
@@ -394,6 +402,12 @@ function inferMimeTypeFromFilename(filename: string, fallback = 'video/mp4'): st
   if (ext === '.png') return 'image/png';
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
   if (ext === '.webp') return 'image/webp';
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.flac') return 'audio/flac';
+  if (ext === '.ogg') return 'audio/ogg';
+  if (ext === '.m4a') return 'audio/mp4';
+  if (ext === '.aac') return 'audio/aac';
   return fallback;
 }
 
@@ -428,13 +442,16 @@ async function uploadComfyImage(
   return json.subfolder ? `${json.subfolder}/${json.name}` : json.name;
 }
 
-async function loadCustomWorkflowTemplate(vars: Record<string, string | number>): Promise<Record<string, unknown> | null> {
-  const spec = process.env.OPENTV_LOCAL_H3_WORKFLOW?.trim();
-  if (!spec) return null;
+async function loadCustomWorkflowTemplate(
+  spec: string | undefined,
+  vars: Record<string, string | number>,
+): Promise<{ workflow: Record<string, unknown>; rawText: string } | null> {
+  const trimmed = spec?.trim();
+  if (!trimmed) return null;
 
-  let rawText = spec;
-  if (!spec.startsWith('{') && existsSync(spec)) {
-    rawText = await readFile(spec, 'utf8');
+  let rawText = trimmed;
+  if (!trimmed.startsWith('{') && existsSync(trimmed)) {
+    rawText = await readFile(trimmed, 'utf8');
   }
 
   let substituted = rawText;
@@ -443,13 +460,68 @@ async function loadCustomWorkflowTemplate(vars: Record<string, string | number>)
     const replacement = typeof val === 'number' ? String(val) : JSON.stringify(val).slice(1, -1);
     substituted = substituted.split(token).join(replacement);
   }
-  return JSON.parse(substituted) as Record<string, unknown>;
+  return { workflow: JSON.parse(substituted) as Record<string, unknown>, rawText };
+}
+
+export type LocalWorkflowTemplateValidation =
+  | { ok: true; tokens: string[] }
+  | { ok: false; error: string };
+
+/**
+ * Validate a user-imported ComfyUI API template without touching the network.
+ * Templates intentionally contain bare numeric tokens such as {{WIDTH}}, so
+ * they are not JSON until the known substitutions are applied.
+ */
+export function validateLocalWorkflowTemplate(
+  kind: LocalWorkflowTemplateKind,
+  rawText: string,
+): LocalWorkflowTemplateValidation {
+  const text = rawText.trim();
+  if (!text) return { ok: false, error: 'Workflow JSON is empty.' };
+  if (text.length > 2_000_000) return { ok: false, error: 'Workflow JSON is too large.' };
+  const tokens = [...new Set([...text.matchAll(/\{\{([A-Z][A-Z0-9_]*)\}\}/g)].map((match) => match[1]))].sort();
+  if (!tokens.includes('PROMPT')) {
+    return { ok: false, error: 'Workflow must contain the {{PROMPT}} placeholder.' };
+  }
+  if (kind === 'reference' && !tokens.some((token) => /^REF_IMAGE_[1-9]$/.test(token))) {
+    return { ok: false, error: 'Reference workflow must contain at least {{REF_IMAGE_1}}.' };
+  }
+  const numeric: Record<string, number> = {
+    WIDTH: 1024, HEIGHT: 1024, SEED: 42, FRAMES: 121, FPS: 24,
+  };
+  const strings: Record<string, string> = {
+    PROMPT: 'template validation',
+    NEGATIVE_PROMPT: '',
+    MODEL: 'local/minimax-h3-fl2va',
+    ASPECT_RATIO: '16:9',
+    RESOLUTION: '720p',
+    FIRST_FRAME: 'first_frame.png',
+    LAST_FRAME: 'last_frame.png',
+  };
+  const values: Record<string, string | number> = { ...strings, ...numeric };
+  for (let index = 1; index <= 9; index++) values[`REF_IMAGE_${index}`] = `reference_${index}.png`;
+  const unknown = tokens.find((token) => !(token in values));
+  if (unknown) return { ok: false, error: `Unsupported placeholder {{${unknown}}}.` };
+  let substituted = text;
+  for (const [key, value] of Object.entries(values)) {
+    const replacement = typeof value === 'number' ? String(value) : JSON.stringify(value).slice(1, -1);
+    substituted = substituted.split(`{{${key}}}`).join(replacement);
+  }
+  try {
+    const workflow = JSON.parse(substituted) as unknown;
+    if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow)) throw new Error();
+  } catch {
+    return { ok: false, error: 'Import an API-format ComfyUI workflow JSON that contains valid {{TOKEN}} placeholders.' };
+  }
+  return { ok: true, tokens };
 }
 
 async function buildComfyVideoWorkflow(opts: {
   baseUrl: string;
   apiKey?: string;
   model: string;
+  workflowTemplate?: string;
+  referenceWorkflowTemplate?: string;
   prompt: string;
   width: number;
   height: number;
@@ -461,7 +533,17 @@ async function buildComfyVideoWorkflow(opts: {
   refImageNames: string[];
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  const custom = await loadCustomWorkflowTemplate({
+  const referenceWorkflow = opts.refImageNames.length > 0
+    ? opts.referenceWorkflowTemplate ?? processEnv.OPENTV_LOCAL_H3_REFERENCE_WORKFLOW
+    : undefined;
+  if (opts.refImageNames.length > 0 && !referenceWorkflow?.trim()) {
+    throw new Error(
+      'Reference-image H3 generation needs a reference-image workflow. Import one in Settings → Local MiniMax H3 → Workflow templates (or configure OPENTV_LOCAL_H3_REFERENCE_WORKFLOW).',
+    );
+  }
+  const refVars: Record<string, string> = {};
+  for (let i = 0; i < 9; i++) refVars[`REF_IMAGE_${i + 1}`] = opts.refImageNames[i] || '';
+  const custom = await loadCustomWorkflowTemplate(referenceWorkflow ?? opts.workflowTemplate ?? processEnv.OPENTV_LOCAL_H3_WORKFLOW, {
     PROMPT: opts.prompt,
     MODEL: opts.model,
     WIDTH: opts.width,
@@ -471,9 +553,41 @@ async function buildComfyVideoWorkflow(opts: {
     SEED: opts.seed,
     FIRST_FRAME: opts.firstFrameName || '',
     LAST_FRAME: opts.lastFrameName || '',
-    REF_IMAGE_1: opts.refImageNames[0] || '',
+    ...refVars,
   });
-  if (custom) return custom;
+  if (custom) {
+    // A custom workflow is opaque JSON: if the user attached a first frame but the
+    // template has no {{FIRST_FRAME}} placeholder the image would be uploaded and then
+    // silently dropped, producing a text-only video. Fail loudly instead.
+    const missing = [
+      opts.firstFrameName ? 'FIRST_FRAME' : '',
+      opts.lastFrameName ? 'LAST_FRAME' : '',
+      ...opts.refImageNames.map((_, index) => `REF_IMAGE_${index + 1}`),
+    ].filter((token) => token && !custom.rawText.includes(`{{${token}}}`));
+    if (missing.length > 0) {
+      throw new Error(
+        `The configured ComfyUI video workflow ignores the attached image input: add ${missing
+          .map((token) => `{{${token}}}`)
+          .join(', ')} to a LoadImage input and connect that node to the video node's first_frame / last_frame / reference input.`,
+      );
+    }
+    // Substitution leaves an empty LoadImage filename when a template supports an
+    // optional frame that this run did not supply. Remove those nodes and any input
+    // referencing them so text-only runs still work with the same template.
+    for (const [id, rawNode] of Object.entries(custom.workflow)) {
+      const node = rawNode as { class_type?: string; inputs?: Record<string, unknown> } | null;
+      if (node?.class_type !== 'LoadImage' || node.inputs?.image !== '') continue;
+      delete custom.workflow[id];
+      for (const rawOther of Object.values(custom.workflow)) {
+        const other = rawOther as { inputs?: Record<string, unknown> } | null;
+        if (!other?.inputs || typeof other.inputs !== 'object') continue;
+        for (const [key, value] of Object.entries(other.inputs)) {
+          if (Array.isArray(value) && value[0] === id) delete other.inputs[key];
+        }
+      }
+    }
+    return custom.workflow;
+  }
 
   // Probe /object_info softly to adapt to FreeVideo custom nodes if registered
   let objectInfoKeys: string[] = [];
@@ -614,8 +728,8 @@ function extractComfyOutputs(
   if (!outputsObj || typeof outputsObj !== 'object') return [];
 
   const keys = preferImages
-    ? ['images', 'files', 'gifs', 'videos', 'video']
-    : ['videos', 'video', 'gifs', 'files', 'images'];
+    ? ['images', 'files', 'gifs', 'videos', 'video', 'audio', 'audios']
+    : ['videos', 'video', 'gifs', 'files', 'images', 'audio', 'audios'];
 
   const found: ComfyHistoryOutputItem[] = [];
   for (const nodeOut of Object.values(outputsObj)) {
@@ -977,7 +1091,7 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
     await opts.onProgress?.(`Running h3.c (${width}x${height}, ${frames} frames)...`);
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(bin, args, { cwd, env: bin === bundledH3 ? bundledMediaEnv() : process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(bin, args, { cwd, env: bin === bundledH3 ? bundledMediaEnv() : processEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       let outputTail = '';
 
       const onAbort = () => {
@@ -1085,6 +1199,8 @@ export async function generateLocalVideo(
     baseUrl,
     apiKey: opts.apiKey,
     model: opts.model,
+    workflowTemplate: opts.workflowTemplate,
+    referenceWorkflowTemplate: opts.referenceWorkflowTemplate,
     prompt: opts.prompt,
     width,
     height,
@@ -1175,6 +1291,33 @@ export async function generateLocalImage(
     refName = await uploadComfyImage(baseUrl, opts.apiKey, opts.referenceImages[0], 'ref_image.png', opts.signal);
   }
 
+  const custom = await loadCustomWorkflowTemplate(opts.workflowTemplate ?? processEnv.OPENTV_LOCAL_H3_IMAGE_WORKFLOW, {
+    PROMPT: opts.prompt,
+    NEGATIVE_PROMPT: opts.negativePrompt || '',
+    MODEL: opts.model,
+    WIDTH: width,
+    HEIGHT: height,
+    SEED: seed,
+    ASPECT_RATIO: opts.aspectRatio || '16:9',
+    RESOLUTION: opts.resolution || '720p',
+    REF_IMAGE_1: refName || '',
+  });
+  if (custom) {
+    if (refName && !custom.rawText.includes('{{REF_IMAGE_1}}')) {
+      throw new Error(
+        'The configured ComfyUI image workflow does not accept input images. Use text-to-image or add {{REF_IMAGE_1}} to the workflow.',
+      );
+    }
+    return runComfyPromptAndDownload({
+      baseUrl,
+      apiKey: opts.apiKey,
+      workflow: custom.workflow,
+      preferImages: true,
+      signal: opts.signal,
+      onProgress: opts.onProgress,
+    });
+  }
+
   const workflow: Record<string, unknown> = {
     '1': {
       class_type: 'MiniMaxH3ImageGenerate',
@@ -1212,6 +1355,82 @@ export async function generateLocalImage(
   });
 }
 
+/**
+ * Run a synced remote-ComfyUI workflow as a local-video model. The stored API
+ * graph already has its prompt input set to `{{PROMPT}}`; replace that token
+ * (and any duration token) with this take's values and return the saved media.
+ */
+export async function generateLocalWorkflowMedia(opts: {
+  baseUrl?: string;
+  apiKey?: string;
+  notes?: string;
+  workflow: SyncedComfyWorkflow;
+  prompt: string;
+  durationSec?: number;
+  referenceImages?: Array<string | Buffer>;
+  signal?: AbortSignal;
+  onProgress?: (status: string) => void | Promise<void>;
+}): Promise<LocalGenerationResult> {
+  const engine = detectLocalVideoEngine({ baseUrl: opts.baseUrl, notes: opts.notes });
+  if (engine !== 'comfyui' && engine !== 'freevideo') {
+    throw new Error('Synced ComfyUI workflows require the ComfyUI local-video engine.');
+  }
+  const prompt = opts.prompt.trim();
+  if (!prompt) throw new Error('Prompt text is empty.');
+  const promptToken = '{{PROMPT}}';
+  const durationToken = '{{DURATION}}';
+  const duration = opts.durationSec ?? opts.workflow.defaultDurationSec;
+  const refIndexes = [...new Set([...JSON.stringify(opts.workflow.workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => Number(match[1])))];
+  const requiredReferences = refIndexes.length > 0 ? Math.max(...refIndexes) : 0;
+  const providedReferences = opts.referenceImages?.length ?? 0;
+  if (requiredReferences > 0 && providedReferences !== requiredReferences) {
+    throw new Error(`This workflow needs ${requiredReferences} reference image(s); received ${providedReferences}.`);
+  }
+  const uploadedReferences: string[] = [];
+  if (requiredReferences > 0) {
+    const cleanBaseUrl = cleanHttpBaseUrl(opts.baseUrl);
+    for (let i = 0; i < requiredReferences; i++) {
+      await opts.onProgress?.(`Uploading reference image ${i + 1} to local server...`);
+      uploadedReferences.push(await uploadComfyImage(
+        cleanBaseUrl, opts.apiKey, opts.referenceImages![i], `workflow_ref_${i + 1}.png`, opts.signal,
+      ));
+    }
+  }
+  let placed = false;
+  const substitute = (value: unknown): unknown => {
+    if (typeof value === 'string') {
+      let next = value;
+      if (next.includes(promptToken)) {
+        placed = true;
+        next = next.split(promptToken).join(prompt);
+      }
+      if (next.includes(durationToken) && duration && Number.isFinite(duration) && duration > 0) {
+        next = next.split(durationToken).join(String(duration));
+      }
+      next = next.replace(/\{\{REF_IMAGE_(\d+)\}\}/g, (token, index: string) =>
+        uploadedReferences[Number(index) - 1] ?? token);
+      return next;
+    }
+    if (Array.isArray(value)) return value.map(substitute);
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) out[key] = substitute(entry);
+      return out;
+    }
+    return value;
+  };
+  const workflow = substitute(JSON.parse(JSON.stringify(opts.workflow.workflow))) as Record<string, unknown>;
+  if (!placed) throw new Error('The synced audio workflow is missing its prompt placeholder. Sync models again.');
+  return runComfyPromptAndDownload({
+    baseUrl: cleanHttpBaseUrl(opts.baseUrl),
+    apiKey: opts.apiKey,
+    workflow,
+    preferImages: opts.workflow.modality === 'image',
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+  });
+}
+
 export async function runLocalH3Doctor(
   repoRoot: string,
   opts?: { refresh?: boolean },
@@ -1229,7 +1448,7 @@ export async function runLocalH3Doctor(
   const scriptPath = path.join(repoRoot, 'scripts', 'local-h3', 'doctor-h3.mjs');
   const { stdout } = await execFileAsync(process.execPath, [scriptPath, '--json'], {
     cwd: repoRoot,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName },
+    env: { ...processEnv, ELECTRON_RUN_AS_NODE: '1', OPENTV_DOCTOR_DISPLAY_NAME: BRAND.displayName },
     windowsHide: true,
     timeout: 10_000,
     maxBuffer: 2 * 1024 * 1024,

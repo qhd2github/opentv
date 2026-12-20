@@ -995,12 +995,11 @@ function missingDshProvider() {
   return new AgentTurnError('dsh_missing_provider', 'DSH is missing agent-default-model.provider. Select provider/model.');
 }
 
-async function writeDshModelPatch(
-  args: string[], projectDir: string, patch: string, modelId: string,
-  bin: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
+async function writeDshSessionPatch(
+  args: string[], projectDir: string, patch: string, modelId: string | undefined,
+  bin: string, env: NodeJS.ProcessEnv, signal: AbortSignal, mcpUrl?: string,
 ) {
-  const [prefix, ...rest] = modelId.split('/');
-  const id = 'agent-default-model';
+  const modelRowId = 'agent-default-model';
   const flag = args.indexOf('--patch');
   try {
     // A configured Cordis overlay can also contain plugin registrations.
@@ -1010,25 +1009,63 @@ async function writeDshModelPatch(
     if (document.errors.length) throw new Error();
     const entries: unknown = document.toJS();
     if (!Array.isArray(entries)) throw new Error();
-    const existing = entries.findLast(entry => entry?.id === id);
-    let provider: unknown = rest.length ? prefix : existing?.config?.provider;
-    if (!rest.length && provider == null) {
-      // Cordis replaces the whole config. Ask DSH to compose bundle, profile
-      // and home layers without booting the agent or passing the user prompt.
-      const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
-      const { stdout } = await runCommand(command.bin, command.args, {
-        cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
-      });
-      const profile = parseDocument(stdout, { logLevel: 'silent' });
-      if (profile.errors.length) throw new Error();
-      const rows = profile.toJS();
-      if (!Array.isArray(rows)) throw new Error();
-      provider = rows.findLast(row => row?.id === id)?.config?.provider;
+
+    if (modelId) {
+      const [prefix, ...rest] = modelId.split('/');
+      const existing = entries.findLast(entry => entry?.id === modelRowId);
+      let provider: unknown = rest.length ? prefix : existing?.config?.provider;
+      if (!rest.length && provider == null) {
+        // Cordis replaces the whole config. Ask DSH to compose bundle, profile
+        // and home layers without booting the agent or passing the user prompt.
+        const command = await oneShotInvocation(bin, ['--profile', args[1], '--dump-config']);
+        const { stdout } = await runCommand(command.bin, command.args, {
+          cwd: projectDir, env: { ...env, ...command.spawnOptions?.env }, signal, timeout: 10_000, windowsHide: true,
+        });
+        const profile = parseDocument(stdout, { logLevel: 'silent' });
+        if (profile.errors.length) throw new Error();
+        const rows = profile.toJS();
+        if (!Array.isArray(rows)) throw new Error();
+        provider = rows.findLast(row => row?.id === modelRowId)?.config?.provider;
+      }
+      if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
+      const config = { provider, model: rest.length ? rest.join('/') : modelId };
+      if (existing) existing.config = { ...existing.config, ...config };
+      else entries.push({ id: modelRowId, config });
     }
-    if (typeof provider !== 'string' || !provider.trim()) throw missingDshProvider();
-    const config = { provider, model: rest.length ? rest.join('/') : modelId };
-    if (existing) existing.config = { ...existing.config, ...config };
-    else entries.push({ id, config });
+
+    // A fresh DSH headless profile disables the local credential store. The
+    // desktop user already saved their DeepSeek key, so enable the store for
+    // this turn instead of asking them to configure the key twice.
+    const credentials = entries.findLast(entry => entry?.id === 'credentials');
+    if (credentials && typeof credentials === 'object') credentials.disabled = false;
+    else entries.push({ id: 'credentials', disabled: false });
+
+    if (mcpUrl) {
+      // Headless has no web-app MCP manager. Mount a per-turn manager using the
+      // same streamable HTTP server as DSH Desktop; the one-turn bearer token
+      // stays in this 0600 temporary overlay and is deleted after the turn.
+      const headers = env.OPENTV_MCP_TOKEN
+        ? { Authorization: `Bearer ${env.OPENTV_MCP_TOKEN}` }
+        : undefined;
+      entries.push({
+        insert: [{
+          id: 'opentv-mcp',
+          name: '@deepseek-ai/dsh-mcp-manager',
+          inject: ['credentials'],
+          config: {
+            servers: {
+              opentv: {
+                transport: 'streamable-http',
+                url: mcpUrl,
+                ...(headers ? { headers } : {}),
+                enabled: true,
+                toolCallTimeoutMs: DEFAULT_MCP_TOOL_TIMEOUT_SEC * 1000,
+              },
+            },
+          },
+        }],
+      });
+    }
     await writeFile(patch, JSON.stringify(entries), { mode: 0o600 });
   } catch (error) {
     signal.throwIfAborted();
@@ -1036,7 +1073,10 @@ async function writeDshModelPatch(
     // A config dump or YAML diagnostic may contain private settings.
     throw new AgentTurnError('dsh_config_error', 'Check the DSH installation, profile, OPENTV_DSH_PATCH and temporary directory.');
   }
-  if (flag < 0) args.splice(-1, 0, '--patch', patch);
+  if (flag < 0) {
+    const jsonFlag = args.indexOf('--json');
+    args.splice(jsonFlag >= 0 ? jsonFlag : Math.max(1, args.length - 1), 0, '--patch', patch);
+  }
   else args[flag + 1] = patch;
 }
 
@@ -4062,10 +4102,12 @@ ${choiceHint}
           hermes = profile;
           env.HERMES_HOME = profile.home;
         }
-        if (canonicalAgentId === 'dsh' && effectiveNonDefaultModel) {
+        if (canonicalAgentId === 'dsh' && (effectiveNonDefaultModel || effectiveMcpUrl)) {
           patchDir = await mkdtemp(path.join(tmpdir(), 'opentv-dsh-'));
           const patch = path.join(patchDir, 'model.patch.yml');
-          await writeDshModelPatch(args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal);
+          await writeDshSessionPatch(
+            args, projectDir, patch, effectiveNonDefaultModel, bin, env, abortSignal, effectiveMcpUrl,
+          );
         }
         const command = await oneShotInvocation(bin, args);
         abortSignal.throwIfAborted();
@@ -4129,6 +4171,15 @@ ${choiceHint}
             } else if (parsed.kind === 'error' && parsed.text) {
               lastErr = parsed.text;
               missingCredential ||= /MISSING_CREDENTIAL|DEEPSEEK_API_KEY/i.test(lastErr);
+            } else if (parsed.kind === 'tool' && parsed.toolCall?.status === 'running') {
+              const description = typeof parsed.toolCall.arguments.description === 'string'
+                ? parsed.toolCall.arguments.description.trim()
+                : '';
+              void callbacks.onStatus(
+                'tool',
+                description || parsed.toolCall.name,
+                parsed.toolCall.name,
+              );
             }
           };
           child.stdout.setEncoding('utf8');

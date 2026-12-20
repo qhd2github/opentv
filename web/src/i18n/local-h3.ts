@@ -725,3 +725,109 @@ export function getLocalH3ExternalServerCopy(locale?: string): LocalH3ExternalSe
   }
   return LOCAL_H3_EXTERNAL_SERVER_COPY['en-US'];
 }
+
+export interface LocalH3WorkflowTemplatesCopy {
+  title: string;
+  badge: string;
+  description: string;
+  imageLabel: string;
+  imageDesc: string;
+  videoLabel: string;
+  videoDesc: string;
+  referenceLabel: string;
+  referenceDesc: string;
+  chooseFile: string;
+  replaceFile: string;
+  remove: string;
+  configured: string;
+  notConfigured: string;
+  saved: string;
+  removed: string;
+  saveFailed: string;
+}
+
+const LOCAL_H3_WORKFLOW_TEMPLATES_COPY: Record<Locale, LocalH3WorkflowTemplatesCopy> = {
+  'zh-CN': {
+    title: 'ComfyUI 工作流模板',
+    badge: '自定义 API 模板',
+    description: '导入 ComfyUI 导出的 API 格式 JSON，用 {{PROMPT}} 等占位符标记输入。保存后生成时优先使用这里的模板，无需编辑 .env.local。',
+    imageLabel: '图片生成',
+    imageDesc: '文生图；可选 {{REF_IMAGE_1}} 支持参考图。',
+    videoLabel: 'H3 视频生成',
+    videoDesc: '文生视频 / 图生视频 / 首尾帧；支持 {{FIRST_FRAME}}、{{LAST_FRAME}}。',
+    referenceLabel: '参考图视频',
+    referenceDesc: '必须包含 {{REF_IMAGE_1}}…{{REF_IMAGE_n}} 占位符。',
+    chooseFile: '选择模板 JSON',
+    replaceFile: '更换 JSON',
+    remove: '移除',
+    configured: '已配置',
+    notConfigured: '未配置',
+    saved: '工作流模板已保存',
+    removed: '工作流模板已移除',
+    saveFailed: '保存工作流模板失败',
+  },
+  'en-US': {
+    title: 'ComfyUI workflow templates',
+    badge: 'Custom API templates',
+    description: 'Import a ComfyUI API-format JSON using placeholders such as {{PROMPT}}. Saved templates take priority at generation time — no .env.local editing required.',
+    imageLabel: 'Image generation',
+    imageDesc: 'Text-to-image; optional {{REF_IMAGE_1}} supports a reference image.',
+    videoLabel: 'H3 video generation',
+    videoDesc: 'Text/image/first-last-frame video; supports {{FIRST_FRAME}} and {{LAST_FRAME}}.',
+    referenceLabel: 'Reference-to-video',
+    referenceDesc: 'Requires {{REF_IMAGE_1}}…{{REF_IMAGE_n}} placeholders.',
+    chooseFile: 'Choose template JSON',
+    replaceFile: 'Replace JSON',
+    remove: 'Remove',
+    configured: 'Configured',
+    notConfigured: 'Not configured',
+    saved: 'Workflow template saved',
+    removed: 'Workflow template removed',
+    saveFailed: 'Could not save the workflow template',
+  },
+  'ja-JP': {
+    title: 'ComfyUI ワークフローテンプレート',
+    badge: 'カスタム API テンプレート',
+    description: 'ComfyUI の API 形式 JSON をインポートします。{{PROMPT}} などのプレースホルダーを使用します。保存済みテンプレートは生成時に優先されます。',
+    imageLabel: '画像生成',
+    imageDesc: 'テキストから画像。{{REF_IMAGE_1}} で参照画像に対応します。',
+    videoLabel: 'H3 動画生成',
+    videoDesc: 'テキスト / 画像 / 先頭・末尾フレーム動画。{{FIRST_FRAME}}、{{LAST_FRAME}} に対応します。',
+    referenceLabel: '参照画像から動画',
+    referenceDesc: '{{REF_IMAGE_1}}…{{REF_IMAGE_n}} が必要です。',
+    chooseFile: 'テンプレート JSON を選択',
+    replaceFile: 'JSON を変更',
+    remove: '削除',
+    configured: '設定済み',
+    notConfigured: '未設定',
+    saved: 'ワークフローテンプレートを保存しました',
+    removed: 'ワークフローテンプレートを削除しました',
+    saveFailed: 'テンプレートを保存できませんでした',
+  },
+  'ko-KR': {
+    title: 'ComfyUI 워크플로 템플릿',
+    badge: '사용자 지정 API 템플릿',
+    description: 'ComfyUI API 형식 JSON을 가져오고 {{PROMPT}} 등의 자리표시자를 사용합니다. 저장된 템플릿은 생성 시 우선 적용됩니다.',
+    imageLabel: '이미지 생성',
+    imageDesc: '텍스트→이미지. {{REF_IMAGE_1}}로 참조 이미지를 지원합니다.',
+    videoLabel: 'H3 비디오 생성',
+    videoDesc: '텍스트 / 이미지 / 첫·마지막 프레임 비디오. {{FIRST_FRAME}}, {{LAST_FRAME}} 지원.',
+    referenceLabel: '참조 이미지→비디오',
+    referenceDesc: '{{REF_IMAGE_1}}…{{REF_IMAGE_n}}이 필요합니다.',
+    chooseFile: '템플릿 JSON 선택',
+    replaceFile: 'JSON 변경',
+    remove: '제거',
+    configured: '설정됨',
+    notConfigured: '미설정',
+    saved: '워크플로 템플릿을 저장했습니다',
+    removed: '워크플로 템플릿을 제거했습니다',
+    saveFailed: '템플릿을 저장하지 못했습니다',
+  },
+};
+
+export function getLocalH3WorkflowTemplatesCopy(locale?: string): LocalH3WorkflowTemplatesCopy {
+  if (locale && locale in LOCAL_H3_WORKFLOW_TEMPLATES_COPY) {
+    return LOCAL_H3_WORKFLOW_TEMPLATES_COPY[locale as Locale];
+  }
+  return LOCAL_H3_WORKFLOW_TEMPLATES_COPY['en-US'];
+}

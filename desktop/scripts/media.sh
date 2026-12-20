@@ -119,7 +119,14 @@ else
   (cd zlib-1.4 && ./configure --static --prefix="$prefix" && make -j"$jobs" install)
 fi
 make -C openh264-2.7.0 -j"$jobs" PREFIX="$prefix" USE_ASM=No "${codec[@]}" install-static
-export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+# Native MSYS pkgconf splits search paths on ':', so a mixed Windows drive
+# prefix (C:/...) would be cut at the drive colon. Its own cygpath gives the
+# same directory in the POSIX form pkgconf expects.
+if [[ $platform == win32-x64 ]]; then
+  export PKG_CONFIG_LIBDIR="$(cygpath -u "$prefix/lib/pkgconfig")"
+else
+  export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+fi
 unset PKG_CONFIG_PATH
 cd ffmpeg-8.1.4
 ./configure --disable-autodetect --disable-gpl --disable-nonfree --disable-version3 \

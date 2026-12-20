@@ -1,6 +1,7 @@
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
+import { isComfyWorkflowModelId } from '../../../shared/comfy-workflow-models.ts';
 
 const LOCAL_ONLY_NODE_TYPES = new Set<CanvasNode['type']>([
   'editor',
@@ -145,11 +146,15 @@ function isCoveredByLocalVideoProvider(
   node: CanvasNode,
   providers: readonly ProviderConfig[],
 ): boolean {
-  if (node.type !== 'video' && node.type !== 'image') return false;
+  const isWorkflowAudio = node.type === 'audio' && isComfyWorkflowModelId(node.data.model);
+  if (node.type !== 'video' && node.type !== 'image' && !isWorkflowAudio) return false;
   const modelId = node.data.model?.trim().toLowerCase();
   const providerId = node.data.providerId?.trim().toLowerCase();
   return providers.some((provider) => {
     if (!provider.enabled || provider.kind !== 'local-video') return false;
+    if (isWorkflowAudio) {
+      return Boolean(provider.syncedWorkflows?.some((workflow) => workflow.id === node.data.model));
+    }
     if (providerId === provider.id.toLowerCase()) return true;
     if (!modelId) return false;
     // Local H3 accepts local/* IDs as well as short aliases from listLocalVideoModels.

@@ -1020,6 +1020,7 @@ const SPECIALIZED_MEDIA_MODES = new Set([
   'extend',
   'video_extend',
   'upscale',
+  'image-to-image',
 ]);
 
 type ProviderSelectionInfo = Pick<ProviderConfig, 'kind' | 'enabled' | 'hasApiKey'> &

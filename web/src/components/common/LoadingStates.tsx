@@ -218,7 +218,6 @@ export const NodeGenerationOverlay: React.FC<NodeGenerationOverlayProps> = ({
     >
       {!isQueued && (
         <>
-          <div className="otv-gen-sheen" aria-hidden="true" />
           <span className="otv-gen-reticle otv-gen-reticle-tl" aria-hidden="true" />
           <span className="otv-gen-reticle otv-gen-reticle-tr" aria-hidden="true" />
           <span className="otv-gen-reticle otv-gen-reticle-bl" aria-hidden="true" />

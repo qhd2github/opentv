@@ -146,7 +146,7 @@ import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
 import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
 import { connectLocalH3Provider, type ConnectLocalH3Input } from './providers/h3-connect.ts';
-import { runLocalH3Doctor } from './providers/local-video.ts';
+import { runLocalH3Doctor, validateLocalWorkflowTemplate } from './providers/local-video.ts';
 import {
   createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
@@ -2673,6 +2673,49 @@ export async function createServer(
     const outcome = await connectLocalH3Provider(providers, REPO_ROOT, body, h3Enabled);
     if (!outcome.ok) return outcome.unavailable ? unavailable(c) : c.json({ error: outcome.error }, outcome.status);
     return c.json({ provider: outcome.provider, report: outcome.report });
+  });
+
+  api.put('/local-h3/workflow-templates/:kind', async (c) => {
+    await initialPolicy;
+    if (!h3Enabled()) return unavailable(c);
+    const kind = c.req.param('kind');
+    if (kind !== 'image' && kind !== 'video' && kind !== 'reference') {
+      return c.json({ error: 'Invalid workflow template kind.' }, 400);
+    }
+    let body: { name?: unknown; text?: unknown } | null = null;
+    try {
+      body = await c.req.json() as { name?: unknown; text?: unknown };
+    } catch (error) {
+      console.warn('[OpenTV] Invalid workflow template JSON body:', error instanceof Error ? error.message : error);
+      return c.json({ error: 'Invalid workflow template request.' }, 400);
+    }
+    if (!body || typeof body.text !== 'string') return c.json({ error: 'Workflow template text is required.' }, 400);
+    const validation = validateLocalWorkflowTemplate(kind, body.text);
+    if (!validation.ok) return c.json({ error: validation.error }, 400);
+    const existing = (await providers.listProviders()).find(p => p.id === 'local-minimax-h3' && p.kind === 'local-video');
+    if (!existing) return c.json({ error: 'Connect a ComfyUI server first, then import workflow templates.' }, 409);
+    const name = (typeof body.name === 'string' ? path.basename(body.name.trim()) : '').slice(0, 160) || `${kind}.json`;
+    const template = { name, text: body.text.trim(), updatedAt: new Date().toISOString() };
+    await providers.upsertProvider({
+      id: existing.id,
+      workflowTemplates: { ...existing.workflowTemplates, [kind]: template },
+    });
+    return c.json({ ok: true, kind, template: { name: template.name, updatedAt: template.updatedAt }, tokens: validation.tokens });
+  });
+
+  api.delete('/local-h3/workflow-templates/:kind', async (c) => {
+    await initialPolicy;
+    if (!h3Enabled()) return unavailable(c);
+    const kind = c.req.param('kind');
+    if (kind !== 'image' && kind !== 'video' && kind !== 'reference') {
+      return c.json({ error: 'Invalid workflow template kind.' }, 400);
+    }
+    const existing = (await providers.listProviders()).find(p => p.id === 'local-minimax-h3' && p.kind === 'local-video');
+    if (!existing?.workflowTemplates?.[kind]) return c.json({ ok: true });
+    const next = { ...existing.workflowTemplates };
+    delete next[kind];
+    await providers.upsertProvider({ id: existing.id, workflowTemplates: next });
+    return c.json({ ok: true });
   });
 
   api.post('/local-h3/start', async (c) => {

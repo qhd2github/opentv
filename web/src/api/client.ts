@@ -29,6 +29,7 @@ import type {
   ImportedBlockedNode,
   LocalAgentInfo,
   LocalH3DoctorReport,
+  LocalWorkflowTemplateKind,
   MentionItem,
   MissingArchiveAsset,
   ModelCatalogWarning,
@@ -1298,6 +1299,23 @@ export const api = {
         body: JSON.stringify(input ?? {}),
       },
     );
+  },
+
+  async saveLocalH3WorkflowTemplate(
+    kind: LocalWorkflowTemplateKind,
+    name: string,
+    text: string,
+  ): Promise<{ ok: true; kind: LocalWorkflowTemplateKind; template: { name: string; updatedAt: string }; tokens: string[] }> {
+    return request(`/local-h3/workflow-templates/${encodeURIComponent(kind)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name, text }),
+    });
+  },
+
+  async deleteLocalH3WorkflowTemplate(kind: LocalWorkflowTemplateKind): Promise<{ ok: true }> {
+    return request(`/local-h3/workflow-templates/${encodeURIComponent(kind)}`, {
+      method: 'DELETE',
+    });
   },
 
   async cancelLocalH3(): Promise<{ cancelled: boolean }> {
