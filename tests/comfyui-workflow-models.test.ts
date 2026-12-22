@@ -5,11 +5,14 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { BUILTIN_COMFY_WORKFLOWS } from '../server/providers/comfyui-builtin-workflows.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import {
   comfyWorkflowDescriptor,
   convertUiWorkflowToApi,
+  ensureBuiltinRemoteComfyWorkflows,
 } from '../server/providers/comfyui-workflows.ts';
+import { generateLocalWorkflowMedia } from '../server/providers/local-video.ts';
 import { modelMatchesMediaMode, selectMediaModel } from '../shared/model-capabilities.ts';
 import { canUseBuiltInVoice } from '../shared/speech-selection.ts';
 import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
@@ -277,6 +280,19 @@ describe('Remote ComfyUI workflows as models', () => {
     const reloaded = new ProviderService(configPath);
     const afterRestart = await reloaded.listModels({ providerId: 'local-minimax-h3' });
     assert.ok(afterRestart.some((model) => model.id === MODEL_ID));
+
+    // Removing a broken synced workflow hides it and keeps future manual syncs
+    // from re-importing the same remote path.
+    assert.equal(await reloaded.removeSyncedComfyWorkflow('local-minimax-h3', MODEL_ID), true);
+    const afterDelete = await reloaded.listModels({ providerId: 'local-minimax-h3' });
+    assert.equal(afterDelete.some((model) => model.id === MODEL_ID), false);
+    const afterResync = await reloaded.listModels({ providerId: 'local-minimax-h3', refresh: true, retry: 'manual' });
+    assert.equal(afterResync.some((model) => model.id === MODEL_ID), false);
+    const dismissed = JSON.parse(await readFile(configPath, 'utf8')) as { providers: ProviderConfig[] };
+    assert.deepEqual(
+      dismissed.providers.find((item) => item.id === 'local-minimax-h3')?.dismissedComfyWorkflowPaths,
+      [WORKFLOW_PATH],
+    );
   });
 
   it('turns a music encoder workflow into a text-to-music model with a duration placeholder', () => {
@@ -432,5 +448,238 @@ describe('Remote ComfyUI workflows as models', () => {
     assert.equal(descriptor.supportsReferenceImages, true);
     assert.equal(descriptor.capabilities?.maxInputImages, 1);
     assert.equal(modelMatchesMediaMode(descriptor, 'image', 'image-to-image'), true);
+  });
+
+  it('marks trailing optional image reference slots so 1-3 images can share one workflow', () => {
+    const multiInfo = {
+      LoadImage: { input: { required: { image: [['sample.png'], {}] } }, output: ['IMAGE', 'MASK'] },
+      CLIPTextEncode: { input: { required: { text: ['STRING', {}] } }, output: ['CONDITIONING'] },
+      FakeMultiEditor: {
+        input: {
+          required: { positive: ['CONDITIONING', {}], image1: ['IMAGE', {}] },
+          optional: { image2: ['IMAGE', {}], image3: ['IMAGE', {}] },
+        },
+        output: ['IMAGE'],
+      },
+      SaveImage: { input: { required: { images: ['IMAGE', {}], filename_prefix: ['STRING', {}] } }, output: ['IMAGE'] },
+    };
+    const multiUi = {
+      nodes: [
+        { id: 1, type: 'LoadImage', mode: 0, inputs: [], widgets_values: ['sample.png', 'image'] },
+        { id: 2, type: 'LoadImage', mode: 0, inputs: [], widgets_values: ['sample.png', 'image'] },
+        { id: 3, type: 'LoadImage', mode: 0, inputs: [], widgets_values: ['sample.png', 'image'] },
+        { id: 4, type: 'CLIPTextEncode', mode: 0, inputs: [], widgets_values: ['edit instruction'] },
+        {
+          id: 5, type: 'FakeMultiEditor', mode: 0,
+          inputs: [
+            { name: 'positive', link: 10 }, { name: 'image1', link: 11 },
+            { name: 'image2', link: 12 }, { name: 'image3', link: 13 },
+          ],
+          widgets_values: [],
+        },
+        { id: 6, type: 'SaveImage', mode: 0, inputs: [{ name: 'images', link: 14 }], widgets_values: ['out/edit'] },
+      ],
+      links: [
+        [10, 4, 0, 5, 0, 'CONDITIONING'],
+        [11, 1, 0, 5, 1, 'IMAGE'],
+        [12, 2, 0, 5, 2, 'IMAGE'],
+        [13, 3, 0, 5, 3, 'IMAGE'],
+        [14, 5, 0, 6, 0, 'IMAGE'],
+      ],
+    };
+    const converted = convertUiWorkflowToApi(multiUi, multiInfo);
+    assert.ok(converted);
+    assert.equal(converted.minReferenceImages, 1);
+    assert.deepEqual(converted.workflow['5'].inputs.image2, ['2', 0]);
+    assert.deepEqual(converted.workflow['5'].inputs.image3, ['3', 0]);
+    assert.deepEqual(Object.keys(converted.referenceVariants ?? {}).sort(), ['1', '2']);
+    const one = converted.referenceVariants?.['1'];
+    assert.ok(one);
+    assert.equal(one['2'], undefined);
+    assert.equal(one['3'], undefined);
+    assert.equal('image2' in one['5'].inputs, false);
+    assert.equal('image3' in one['5'].inputs, false);
+    assert.deepEqual(one['5'].inputs.image1, ['1', 0]);
+    const two = converted.referenceVariants?.['2'];
+    assert.ok(two);
+    assert.equal(two['2'] !== undefined, true);
+    assert.equal(two['3'], undefined);
+    assert.equal('image2' in two['5'].inputs, true);
+    assert.equal('image3' in two['5'].inputs, false);
+    const descriptor = comfyWorkflowDescriptor({
+      id: 'comfy-workflow:multi-edit', name: 'multi-edit', path: 'multi-edit.json', modality: converted.modality,
+      mode: converted.mode, promptNodeId: converted.promptNodeId, promptInput: converted.promptInput,
+      workflow: converted.workflow, minReferenceImages: converted.minReferenceImages,
+    }, 'local-minimax-h3');
+    assert.equal(descriptor.capabilities?.maxInputImages, 3);
+  });
+
+  it('enforces the min/max reference range for optional-slot workflows', async () => {
+    const workflow = {
+      id: 'comfy-workflow:optional', name: 'optional', path: 'optional.json',
+      modality: 'image' as const, mode: 'image-to-image', minReferenceImages: 1,
+      promptNodeId: '1', promptInput: 'prompt',
+      workflow: {
+        '1': { class_type: 'FakeEditor', inputs: { image1: '{{REF_IMAGE_1}}', image2: '{{REF_IMAGE_2}}', image3: '{{REF_IMAGE_3}}', prompt: '{{PROMPT}}' } },
+        '2': { class_type: 'SaveImage', inputs: { images: ['1', 0] } },
+      },
+    };
+    const png = Buffer.from('not-read-before-validation');
+    await assert.rejects(
+      generateLocalWorkflowMedia({ baseUrl: 'http://127.0.0.1:1', notes: 'engine=comfyui', workflow, prompt: 'x', referenceImages: [] }),
+      /accepts 1-3 reference images; received 0/,
+    );
+    await assert.rejects(
+      generateLocalWorkflowMedia({ baseUrl: 'http://127.0.0.1:1', notes: 'engine=comfyui', workflow, prompt: 'x', referenceImages: [png, png, png, png] }),
+      /accepts 1-3 reference images; received 4/,
+    );
+  });
+
+  it('treats trailing autogrow image slots as optional when the group minimum is zero', () => {
+    const autogrowInfo = {
+      LoadImage: { input: { required: { image: [['sample.png'], {}] } }, output: ['IMAGE', 'MASK'] },
+      FakeAutogrowEncoder: {
+        input: {
+          required: {
+            prompt: ['STRING', {}],
+            images: ['COMFY_AUTOGROW_V3', {
+              template: { input: { required: { image: ['IMAGE', {}] } }, names: ['image_1', 'image_2'], min: 0 },
+            }],
+          },
+        },
+        output: ['CONDITIONING'],
+      },
+      SaveImage: { input: { required: { images: ['IMAGE', {}], filename_prefix: ['STRING', {}] } }, output: ['IMAGE'] },
+    };
+    const autogrowUi = {
+      nodes: [
+        { id: 1, type: 'LoadImage', mode: 0, inputs: [], widgets_values: ['sample.png', 'image'] },
+        { id: 2, type: 'LoadImage', mode: 0, inputs: [], widgets_values: ['sample.png', 'image'] },
+        {
+          id: 3, type: 'FakeAutogrowEncoder', mode: 0,
+          inputs: [
+            { name: 'prompt', type: 'STRING', link: null, widget: { name: 'prompt' } },
+            { name: 'images.image_1', type: 'IMAGE', link: 10 },
+            { name: 'images.image_2', type: 'IMAGE', link: 11 },
+          ],
+          widgets_values: ['edit instruction'],
+        },
+        { id: 4, type: 'SaveImage', mode: 0, inputs: [{ name: 'images', link: 12 }], widgets_values: ['out/edit'] },
+      ],
+      links: [
+        [10, 1, 0, 3, 1, 'IMAGE'],
+        [11, 2, 0, 3, 2, 'IMAGE'],
+        [12, 3, 0, 4, 0, 'CONDITIONING'],
+      ],
+    };
+    const converted = convertUiWorkflowToApi(autogrowUi, autogrowInfo);
+    assert.ok(converted);
+    assert.equal(converted.minReferenceImages, 1);
+    assert.deepEqual(converted.workflow['3'].inputs['images.image_1'], ['1', 0]);
+    assert.deepEqual(converted.workflow['3'].inputs['images.image_2'], ['2', 0]);
+    const one = converted.referenceVariants?.['1'];
+    assert.ok(one);
+    assert.equal('images.image_2' in one['3'].inputs, false);
+    assert.equal(one['2'], undefined);
+  });
+
+  it('registers all three multi-reference keyframe workflows', () => {
+    const expected = new Map([
+      ['OpenTV/OpenTV-Keyframe-MultiRef-Qwen-Image-Edit-2511.json', 3],
+      ['OpenTV/OpenTV-Keyframe-MultiRef-Qwen-Image-2.1.json', 10],
+      ['OpenTV/OpenTV-Keyframe-MultiRef-Flux-2-Klein-9B.json', 4],
+    ]);
+    assert.equal(BUILTIN_COMFY_WORKFLOWS.length, 3);
+    for (const builtin of BUILTIN_COMFY_WORKFLOWS) {
+      const loadCount = (builtin.workflow as { nodes: Array<{ type?: string }> }).nodes
+        .filter((node) => node.type === 'LoadImage').length;
+      assert.equal(loadCount, expected.get(builtin.path));
+      assert.equal(expected.delete(builtin.path), true);
+    }
+    assert.equal(expected.size, 0);
+  });
+
+  it('advertises first-last-frame mode for FL2VA workflows instead of generic references', () => {
+    const descriptor = comfyWorkflowDescriptor({
+      id: 'comfy-workflow:flf', name: 'flf', path: 'flf.json', modality: 'video', mode: 'first-last-frame',
+      promptNodeId: '1', promptInput: 'prompt',
+      workflow: {
+        '1': { class_type: 'MiniMaxH3ImageToVideo', inputs: { first_frame: '{{REF_IMAGE_1}}', last_frame: '{{REF_IMAGE_2}}' } },
+      },
+    }, 'local-minimax-h3');
+    assert.deepEqual(descriptor.supportedModes, ['first-last-frame']);
+    assert.equal(descriptor.supportsFirstLastFrame, true);
+    assert.equal(descriptor.supportsReferenceImages, undefined);
+    assert.equal(descriptor.capabilities?.maxInputImages, 2);
+    assert.equal(modelMatchesMediaMode(descriptor, 'video', 'first-last-frame'), true);
+    assert.equal(modelMatchesMediaMode(descriptor, 'video', 'reference-to-video'), false);
+  });
+
+  it('uploads missing built-in workflows once and keeps existing remote files untouched', async () => {
+    const existing = new Set<string>();
+    const writes: Array<{ path: string; overwrite: string | null; auth: string | undefined; body: string }> = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (req.method === 'GET' && url.pathname === '/object_info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(OBJECT_INFO));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/userdata' && url.searchParams.get('dir') === 'workflows') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([...existing]));
+        return;
+      }
+      if (req.method === 'POST' && decodeURIComponent(url.pathname).startsWith('/userdata/workflows/')) {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          const relative = decodeURIComponent(url.pathname).slice('/userdata/workflows/'.length);
+          writes.push({
+            path: relative,
+            overwrite: url.searchParams.get('overwrite'),
+            auth: req.headers.authorization,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+          existing.add(relative);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(`workflows/${relative}`));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const provider = { id: 'local-minimax-h3', baseUrl, apiKey: 'remote-comfy-key' };
+    const builtins = [{
+      path: 'OpenTV/OpenTV-test-workflow.json',
+      label: 'test workflow',
+      workflow: uiWorkflow(),
+    }];
+
+    const first = await ensureBuiltinRemoteComfyWorkflows(provider, { workflows: builtins });
+    assert.deepEqual(first.installed, ['OpenTV/OpenTV-test-workflow.json']);
+    assert.deepEqual(first.skipped, []);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]!.path, 'OpenTV/OpenTV-test-workflow.json');
+    assert.equal(writes[0]!.overwrite, 'false');
+    assert.equal(writes[0]!.auth, 'Bearer remote-comfy-key');
+    assert.equal(JSON.parse(writes[0]!.body).nodes.length, uiWorkflow().nodes.length);
+
+    const second = await ensureBuiltinRemoteComfyWorkflows(provider, { workflows: builtins });
+    assert.deepEqual(second.installed, []);
+    assert.deepEqual(second.skipped, [{ path: 'OpenTV/OpenTV-test-workflow.json', reason: 'already exists' }]);
+    assert.equal(writes.length, 1);
+
+    const unsupported = await ensureBuiltinRemoteComfyWorkflows(provider, {
+      workflows: [{ ...builtins[0]!, path: 'OpenTV/unsupported.json', workflow: { nodes: [], links: [] } }],
+    });
+    assert.deepEqual(unsupported.installed, []);
+    assert.equal(unsupported.skipped[0]?.path, 'OpenTV/unsupported.json');
+    assert.match(unsupported.skipped[0]?.reason ?? '', /does not provide/);
+    assert.equal(writes.length, 1);
   });
 });

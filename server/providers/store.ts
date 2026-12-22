@@ -1,4 +1,4 @@
-import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
+import { clearDefaultModelReference, configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
 import { telemetryConsent } from '../../shared/telemetry-consent.ts';
@@ -119,7 +119,12 @@ import {
   listLocalVideoModels,
   testLocalVideoConnection,
 } from './local-video.ts';
-import { comfyWorkflowCatalogSource, discoverRemoteComfyWorkflows } from './comfyui-workflows.ts';
+import {
+  comfyWorkflowCatalogSource,
+  discoverRemoteComfyWorkflows,
+  ensureBuiltinRemoteComfyWorkflows,
+} from './comfyui-workflows.ts';
+import { BUILTIN_COMFY_WORKFLOWS } from './comfyui-builtin-workflows.ts';
 import {
   clearOpenDesignCaches, withWorkflowAccount, hasWorkflowAccount,
   generateOpenDesignAudio, generateOpenDesignImage, generateOpenDesignText, generateOpenDesignVideo,
@@ -1149,6 +1154,11 @@ export class ProviderService {
         ...(input.syncedWorkflows !== undefined ? { syncedWorkflows: input.syncedWorkflows } : prev?.syncedWorkflows ? { syncedWorkflows: prev.syncedWorkflows } : {}),
         ...(input.syncedWorkflowsSource !== undefined ? { syncedWorkflowsSource: input.syncedWorkflowsSource } : prev?.syncedWorkflowsSource ? { syncedWorkflowsSource: prev.syncedWorkflowsSource } : {}),
         ...(input.syncedWorkflowsAt !== undefined ? { syncedWorkflowsAt: input.syncedWorkflowsAt } : prev?.syncedWorkflowsAt ? { syncedWorkflowsAt: prev.syncedWorkflowsAt } : {}),
+        ...(input.dismissedComfyWorkflowPaths !== undefined
+          ? { dismissedComfyWorkflowPaths: input.dismissedComfyWorkflowPaths }
+          : prev?.dismissedComfyWorkflowPaths?.length
+            ? { dismissedComfyWorkflowPaths: prev.dismissedComfyWorkflowPaths }
+            : {}),
         ...(input.workflowTemplates !== undefined ? { workflowTemplates: input.workflowTemplates } : prev?.workflowTemplates ? { workflowTemplates: prev.workflowTemplates } : {}),
         ...(input.notes !== undefined ? { notes: input.notes } : prev?.notes ? { notes: prev.notes } : {}),
         updatedAt: new Date().toISOString(),
@@ -1180,6 +1190,46 @@ export class ProviderService {
       return { ...cfg, providers: filtered };
     });
     if (removed) resetCompatibleFailures(id);
+    return removed;
+  }
+
+  /**
+   * Remove a synced ComfyUI workflow from this OpenTV provider's catalog.
+   * The remote workflow file is left untouched; its path is remembered so a
+   * later sync does not import the same broken workflow again.
+   */
+  async removeSyncedComfyWorkflow(providerId: string, modelId: string): Promise<boolean> {
+    let removed = false;
+    await this.writeConfigFile((cfg) => {
+      const list = Array.isArray(cfg.providers) ? cfg.providers : [];
+      const idx = list.findIndex((item) => item?.id === providerId && item.kind === 'local-video');
+      if (idx < 0) return null;
+      const provider = list[idx];
+      const workflow = provider.syncedWorkflows?.find((item) => item.id === modelId);
+      if (!workflow) return null;
+      const dismissed = new Set(provider.dismissedComfyWorkflowPaths ?? []);
+      if (workflow.path) dismissed.add(workflow.path);
+      const providers = [...list];
+      providers[idx] = {
+        ...provider,
+        syncedWorkflows: provider.syncedWorkflows?.filter((item) => item.id !== modelId) ?? [],
+        dismissedComfyWorkflowPaths: [...dismissed],
+      };
+      const next: OpenTvConfigFile = { ...cfg, providers };
+      const settings = cfg.settings;
+      const nextDefaultModels = clearDefaultModelReference(settings?.defaultModels, modelId);
+      if (settings && nextDefaultModels !== settings.defaultModels) {
+        next.settings = { ...settings, defaultModels: nextDefaultModels };
+      }
+      const explicit = clearDefaultModelReference(cfg.explicitModelDefaults, modelId);
+      if (explicit !== cfg.explicitModelDefaults) {
+        if (explicit) next.explicitModelDefaults = explicit;
+        else delete next.explicitModelDefaults;
+      }
+      removed = true;
+      return next;
+    });
+    if (removed) this.clearModelCatalogCache();
     return removed;
   }
 
@@ -1550,7 +1600,22 @@ export class ProviderService {
     const engine = detectLocalVideoEngine(provider);
     const source = comfyWorkflowCatalogSource(provider, engine);
     const syncedAt = new Date().toISOString();
-    const workflows = await discoverRemoteComfyWorkflows(provider, {
+    const dismissed = new Set(provider.dismissedComfyWorkflowPaths ?? []);
+    if (engine === 'comfyui') {
+      const ensured = await ensureBuiltinRemoteComfyWorkflows(provider, {
+        signal,
+        workflows: BUILTIN_COMFY_WORKFLOWS.filter((workflow) => !dismissed.has(workflow.path)),
+      });
+      if (ensured.installed.length > 0) {
+        console.info(`[OpenTV] Installed built-in ComfyUI workflows: ${ensured.installed.join(', ')}`);
+      }
+      for (const skipped of ensured.skipped) {
+        if (skipped.reason !== 'already exists') {
+          console.warn(`[OpenTV] Skipped built-in ComfyUI workflow ${skipped.path}: ${skipped.reason}`);
+        }
+      }
+    }
+    const discoveredWorkflows = await discoverRemoteComfyWorkflows(provider, {
       signal,
       onRawWorkflows: async (entries) => {
         // Every remote workflow source is archived, not just the converted
@@ -1564,6 +1629,7 @@ export class ProviderService {
         );
       },
     });
+    const workflows = discoveredWorkflows.filter((workflow) => !dismissed.has(workflow.path));
     const next: ProviderConfig = {
       ...provider,
       syncedWorkflows: workflows,
@@ -3295,6 +3361,12 @@ export class ProviderService {
         }
         if (!req.prompt.trim()) throw new Error('Prompt text is empty.');
         await req.beforeDispatch?.();
+        // FL2VA workflows use their two reference placeholders as the first
+        // and last frames. Prefer the explicitly resolved frame inputs so the
+        // token order cannot depend on UI edge ordering.
+        const workflowReferenceImages = workflow.mode === 'first-last-frame'
+          ? [req.image, req.lastImage].filter((image): image is NonNullable<typeof image> => image != null)
+          : req.referenceImages;
         const res = await generateLocalWorkflowMedia({
           baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
           apiKey: provider.apiKey,
@@ -3302,7 +3374,7 @@ export class ProviderService {
           workflow,
           prompt: req.prompt,
           durationSec: req.duration,
-          referenceImages: req.referenceImages,
+          referenceImages: workflowReferenceImages,
           signal: req.signal,
           onProgress: req.onProgress,
         });

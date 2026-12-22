@@ -17,6 +17,60 @@ export const PRODUCTION_STAGES = [
 
 export type ProductionStage = (typeof PRODUCTION_STAGES)[number];
 
+/** The six text stages of the shuohao staged review workflow, in execution order. */
+export const PRODUCTION_STEP_STAGES = [
+  'outline',
+  'characters',
+  'art',
+  'script',
+  'staging',
+  'storyboard',
+] as const;
+
+export type ProductionStepStage = (typeof PRODUCTION_STEP_STAGES)[number];
+export type ProductionStepAction = 'start' | 'stage' | 'revise';
+
+export interface ProductionStepRequest {
+  action: ProductionStepAction;
+  stage?: ProductionStage;
+}
+
+export interface ProductionStepApproval {
+  artifactId: string;
+  approvedAt: string;
+}
+
+export interface ProductionStepRunRecord {
+  schemaVersion: 1;
+  id: string;
+  projectId: string;
+  sessionId: string;
+  currentStage: ProductionStepStage | null;
+  approvals: Partial<Record<ProductionStepStage, ProductionStepApproval>>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductionStepRunStageView {
+  stage: ProductionStepStage;
+  accepted: boolean;
+  artifactId?: string;
+  acceptedAt?: string;
+  approved: boolean;
+  approvedAt?: string;
+}
+
+export interface ProductionStepRunView {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  status: 'running' | 'review' | 'complete';
+  currentStage: ProductionStepStage | null;
+  stages: ProductionStepRunStageView[];
+  startedAt: string;
+  updatedAt: string;
+}
+
 export function isProductionStage(value: unknown): value is ProductionStage {
   return typeof value === 'string' && (PRODUCTION_STAGES as readonly string[]).includes(value);
 }
@@ -145,6 +199,8 @@ export interface ProductionProgressOverview {
   stages: ProductionProgressStage[];
   canvas: ProductionCanvasProgress;
   updatedAt: string;
+  /** Active or latest forced stage-by-stage review run for this project. */
+  stageRun?: ProductionStepRunView | null;
 }
 
 export interface ProductionRunRecord extends ProductionValidationResult {
@@ -207,7 +263,7 @@ export function hasExplicitProductionCommand(messageText: string): boolean {
 /** Broad creative intent used only when the configured backend already covers every text stage. */
 export function isProductionCreativeRequest(messageText: string): boolean {
   if (isProductionStatusQuestion(messageText)) return false;
-  return /(?:(?:改编|改成|写成|做成|转为|重写|重做|重新|生成|制作|搭建|创建|设计|规划|拆解|写|拍成|来)[^\n]{0,24}(?:短剧|短片|动漫|动画|漫剧|故事|剧本|大纲|分镜|角色|美术|场景|道具|站位|成片|视频|画布|项目|节点))|(?:(?:make|create|generate|build|produce|adapt|rewrite|turn)\b[^\n]{0,40}\b(?:short drama|anime|animation|comic|story|script|screenplay|storyboard|outline|film|video|canvas|project|nodes?)\b)/iu.test(messageText);
+  return /(?:(?:改编|改成|写成|做成|做|转为|重写|重做|重新|生成|制作|搭建|创建|设计|规划|拆解|写|拍成|来)[^\n]{0,24}(?:短剧|短片|动漫|动画|漫剧|故事|剧本|大纲|分镜|角色|美术|场景|道具|站位|成片|视频|画布|项目|节点))|(?:(?:make|create|generate|build|produce|adapt|rewrite|turn)\b[^\n]{0,40}\b(?:short drama|anime|animation|comic|story|script|screenplay|storyboard|outline|film|video|canvas|project|nodes?)\b)/iu.test(messageText);
 }
 
 /** Narrow intent routing: explicit stage names opt a turn into one or more specific stages. */

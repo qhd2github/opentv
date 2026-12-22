@@ -18,6 +18,7 @@ import { speechVoiceState, speechVoiceLabel } from '@shared/model-capabilities';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
+import { modeScopedLegacyDefaults } from '@/components/canvas/modeDefaultModels';
 import { audioEditorPrompt } from '@shared/node-validation';
 import { selectAudioNodeModel, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
@@ -234,7 +235,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       models,
       providers,
       accountStatus,
-      defaultModels,
+      defaultModels: modeScopedLegacyDefaults(defaultModels, 'audio', mode, nodeData.audioTrackKind),
     });
     updateNode(id, patch);
     selectNode(id);

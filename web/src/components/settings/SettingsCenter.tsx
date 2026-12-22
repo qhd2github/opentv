@@ -27,8 +27,9 @@ import { Badge } from 'open-design-ui/badge';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { isModelAvailable } from '@shared/model-capabilities';
-import type { AspectRatio, ModelModality } from '@shared/types';
+import { isModelAvailable, modelMatchesMediaMode, selectMediaModel } from '@shared/model-capabilities';
+import { MODEL_DEFAULT_MODE_FIELDS, MODEL_DEFAULT_MODES, type ModelDefaultMode } from '@shared/model-defaults';
+import type { AspectRatio, UserSettingsConfig } from '@shared/types';
 import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
@@ -63,6 +64,13 @@ import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
 import { sendUpdateReadyAction, updateReadyText, useUpdateReady } from '../updates/updateReady';
+
+function defaultModesFor(
+  defaults: UserSettingsConfig['defaultModels'],
+  modality: 'image' | 'video' | 'audio',
+): Record<string, string> | undefined {
+  return defaults?.[MODEL_DEFAULT_MODE_FIELDS[modality]] as Record<string, string> | undefined;
+}
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
@@ -712,36 +720,17 @@ export function SettingsCenter() {
     }
 
     if (section === 'defaults') {
-      const modalityRows: Array<{ id: ModelModality; titleZh: string; titleEn: string; descZh: string; descEn: string }> = [
-        {
-          id: 'text',
-          titleZh: '文本与剧本模型',
-          titleEn: 'Text & script model',
-          descZh: '用于分镜策划、角色提取与内置导演 Agent 对话',
-          descEn: 'Used for scriptwriting, shotlists, entity extraction, and the built-in Director Agent.',
-        },
-        {
-          id: 'image',
-          titleZh: '图片生成模型',
-          titleEn: 'Image generation model',
-          descZh: '用于角色三视图、场景参考与关键帧出图',
-          descEn: 'Used for character sheets, scene references, and storyboard keyframes.',
-        },
-        {
-          id: 'video',
-          titleZh: '视频生成模型',
-          titleEn: 'Video generation model',
-          descZh: '用于图生视频、首尾帧镜头与短剧片段生成',
-          descEn: 'Used for image-to-video shots, first/last frame transitions, and drama clips.',
-        },
-        {
-          id: 'audio',
-          titleZh: '配音与音乐模型',
-          titleEn: 'Audio & voice model',
-          descZh: '用于旁白配音、角色对话与背景配乐',
-          descEn: 'Used for voiceovers, character dialogue, and background music.',
-        },
-      ];
+      const textRow = {
+        title: t.modelSettings.groups.text,
+        desc: isZh
+          ? '用于分镜策划、角色提取与内置导演 Agent 对话'
+          : 'Used for scriptwriting, shotlists, entity extraction, and the built-in Director Agent.',
+      };
+      const generationGroups = (['image', 'video', 'audio'] as const).map((modality) => ({
+        modality,
+        title: t.modelSettings.groups[modality],
+        modes: MODEL_DEFAULT_MODES[modality] as readonly ModelDefaultMode[],
+      }));
 
       return (
         <div className="otv-sc-page">
@@ -832,16 +821,16 @@ export function SettingsCenter() {
                 </Button>
               </div>
 
-              {modalityRows.map((row) => {
-                const list = modelsByModality[row.id];
-                const saved = userSettings.defaultModels?.[row.id];
-                const currentVal = defaults[row.id] ?? (standalone ? pinnedKey(row.id, saved) : undefined) ?? saved ?? '';
+              {(() => {
+                const list = modelsByModality.text;
+                const saved = userSettings.defaultModels?.text;
+                const currentVal = defaults.text ?? (standalone ? pinnedKey('text', saved) : undefined) ?? saved ?? '';
                 const savedUnavailable = !!currentVal && !list.some(m => modelKey(m) === currentVal && isModelAvailable(m));
                 return (
-                  <div key={row.id} className="otv-sc-row">
+                  <div className="otv-sc-row">
                     <div className="otv-sc-row-info">
-                      <div className="otv-sc-row-label">{isZh ? row.titleZh : row.titleEn}</div>
-                      <div className="otv-sc-row-desc">{isZh ? row.descZh : row.descEn}</div>
+                      <div className="otv-sc-row-label">{textRow.title}</div>
+                      <div className="otv-sc-row-desc">{textRow.desc}</div>
                     </div>
                     <SelectDropdown
                       size="sm"
@@ -850,24 +839,22 @@ export function SettingsCenter() {
                       value={savedUnavailable ? '' : currentVal}
                       searchableModel={{
                         defaultId: currentVal,
-                        historyKey: `settings-default-${row.id}`,
+                        historyKey: 'settings-default-text',
                         collapseUnavailable: true,
                       }}
                       placeholder={
                         !list.some(isModelAvailable)
-                          ? isZh ? '暂无可用模型' : 'No available models'
+                          ? t.modelSettings.defaults.noModels
                           : savedUnavailable
                             ? isZh ? '当前默认不可用，请重新选择' : 'Default unavailable — select one'
-                            : isZh ? '选择模型' : 'Select a model'
+                            : t.modelSettings.defaults.selectModel
                       }
-                      testId={`default-model-${row.id}`}
-                      ariaLabel={isZh ? row.titleZh : row.titleEn}
+                      testId="default-model-text"
+                      ariaLabel={textRow.title}
                       onValueChange={async (val) => {
                         const model = list.find((m) => modelKey(m) === val);
                         if (!model || !(await setDefaultModel(model))) return;
-                        trackUiClick('settings_models', 'set_default_model', {
-                          modality: row.id,
-                        });
+                        trackUiClick('settings_models', 'set_default_model', { modality: 'text' });
                         pushToast(t.app.defaultModelSaved, 'success');
                       }}
                       options={list.map((m) => {
@@ -885,7 +872,81 @@ export function SettingsCenter() {
                     />
                   </div>
                 );
-              })}
+              })()}
+              {generationGroups.map((group) => (
+                <div key={group.modality} className="otv-sc-default-group">
+                  <div className="otv-sc-default-group-title">{group.title}</div>
+                  {group.modes.map((mode) => {
+                    const list = models.filter(
+                      (m) => m.modality === group.modality && modelMatchesMediaMode(m, group.modality, mode),
+                    );
+                    const modeDefaults = defaultModesFor(userSettings.defaultModels, group.modality);
+                    const explicit = modeDefaults?.[mode];
+                    const legacy = userSettings.defaultModels?.[group.modality];
+                    const findSavedModel = (id?: string) =>
+                      id ? list.find((m) => m.id === id || modelKey(m) === id) : undefined;
+                    const explicitModel = findSavedModel(explicit);
+                    const legacyModel = findSavedModel(legacy);
+                    const selected = (explicitModel && isModelAvailable(explicitModel) ? explicitModel : undefined)
+                      ?? (legacyModel && isModelAvailable(legacyModel) ? legacyModel : undefined)
+                      ?? selectMediaModel(list, providers, accountStatus?.signedIn, group.modality, legacy, mode)
+                      ?? explicitModel
+                      ?? legacyModel;
+                    const label = t.modelSettings.types[mode];
+                    return (
+                      <div key={`${group.modality}-${mode}`} className="otv-sc-row">
+                        <div className="otv-sc-row-info">
+                          <div className="otv-sc-row-label">{label}</div>
+                        </div>
+                        <SelectDropdown
+                          size="sm"
+                          placement="bottom-end"
+                          style={{ minWidth: 200, maxWidth: 300 }}
+                          value={selected ? modelKey(selected) : ''}
+                          searchableModel={{
+                            defaultId: selected ? modelKey(selected) : '',
+                            historyKey: `settings-default-${group.modality}-${mode}`,
+                            collapseUnavailable: true,
+                          }}
+                          placeholder={list.length > 0
+                            ? t.modelSettings.defaults.selectModel
+                            : t.modelSettings.defaults.noModels}
+                          testId={
+                            group.modality === 'image' && mode === 'text-to-image'
+                              ? 'default-model-image'
+                              : group.modality === 'video' && mode === 'image-to-video'
+                                ? 'default-model-video'
+                                : group.modality === 'audio' && mode === 'text-to-speech'
+                                  ? 'default-model-audio'
+                                  : `default-model-${group.modality}-${mode}`
+                          }
+                          ariaLabel={label}
+                          onValueChange={async (val) => {
+                            const model = list.find((m) => modelKey(m) === val);
+                            if (!model || !(await setDefaultModel(model, mode))) return;
+                            trackUiClick('settings_models', 'set_default_model', {
+                              modality: group.modality,
+                            });
+                            pushToast(t.app.defaultModelSaved, 'success');
+                          }}
+                          options={list.map((m) => {
+                            const available = isModelAvailable(m);
+                            const source = m.providerKind === 'opendesign-account' ? 'OpenDesign' : m.providerId;
+                            const reason = m.disabledReason || m.unavailableReason;
+                            const status = available ? '' : isZh ? ' · 不可用' : ' · Unavailable';
+                            return {
+                              value: modelKey(m),
+                              disabled: !available,
+                              icon: <ModelAvatar modelId={m.id} providerId={m.providerId} size="xs" />,
+                              label: `${m.displayName || m.name} (${source})${status}${!available && reason ? ` (${reason})` : ''}`,
+                            };
+                          })}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           </div>
         </div>

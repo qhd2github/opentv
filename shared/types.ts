@@ -20,6 +20,7 @@ import type {
 } from './agent-types.ts';
 import type { LinkBilling } from './link-billing.ts';
 import type { NodeStylePresets } from './node-presets.ts';
+import type { ProductionStepRequest } from './production.ts';
 import type {
   UiCanvasInputMode,
   UiCanvasScrollbarMode,
@@ -599,6 +600,14 @@ export interface SyncedComfyWorkflow {
   modality: ModelModality;
   mode?: string;
   defaultDurationSec?: number;
+  /**
+   * Lowest reference-image count accepted by the workflow. When trailing
+   * reference slots are optional, fewer images are supported and the unused
+   * branches are omitted at execution time.
+   */
+  minReferenceImages?: number;
+  /** Reduced API graphs keyed by the supplied reference-image count. */
+  referenceVariants?: Record<string, Record<string, unknown>>;
   promptNodeId: string;
   promptInput: string;
   /** API-format graph ready for ComfyUI `/prompt`; the prompt field holds `{{PROMPT}}`. */
@@ -633,6 +642,8 @@ export interface ProviderConfig {
   syncedWorkflows?: SyncedComfyWorkflow[];
   syncedWorkflowsSource?: string;
   syncedWorkflowsAt?: string;
+  /** Synced workflow paths removed from the OpenTV catalog; future syncs keep skipping them. */
+  dismissedComfyWorkflowPaths?: string[];
   workflowTemplates?: Partial<Record<LocalWorkflowTemplateKind, LocalWorkflowTemplate>>;
   notes?: string;
   updatedAt?: string;
@@ -834,12 +845,7 @@ export interface UserSettingsConfig extends TelemetryPreferences {
     modelId?: string;
     reasoning?: string;
   };
-  defaultModels?: {
-    text?: string;
-    image?: string;
-    video?: string;
-    audio?: string;
-  };
+  defaultModels?: ModelDefaultsConfig;
   followUpBehavior?: 'steer' | 'queue';
   permissionMode?: AgentPermissionMode;
   autoGenerateMultimodal?: boolean;
@@ -852,6 +858,21 @@ export interface UserSettingsConfig extends TelemetryPreferences {
   canvasScrollbarMode?: UiCanvasScrollbarMode;
   canvasMinimapVisible?: boolean;
   drawerPinned?: boolean;
+}
+
+export interface ModelDefaultsConfig {
+  text?: string;
+  /** Modality-level fallback kept for older clients and existing settings. */
+  image?: string;
+  video?: string;
+  audio?: string;
+  imageModes?: Partial<Record<'text-to-image' | 'image-to-image' | 'upscale', string>>;
+  videoModes?: Partial<Record<
+    'text-to-video' | 'image-to-video' | 'first-last-frame' | 'reference-to-video' |
+    'video-extend' | 'video-to-video' | 'upscale' | 'lipsync',
+    string
+  >>;
+  audioModes?: Partial<Record<'text-to-speech' | 'text-to-music' | 'text-to-sfx', string>>;
 }
 
 export interface AgentToolCall {
@@ -944,6 +965,7 @@ export interface AgentQueuedMessage {
   mentions?: MentionItem[];
   attachments?: AssetRef[];
   selectedNodeIds?: string[];
+  productionStep?: ProductionStepRequest;
   createdAt: number;
   updatedAt: number;
 }

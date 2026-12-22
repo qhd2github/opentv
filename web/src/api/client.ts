@@ -53,10 +53,13 @@ import type {
 import type { OpenTvHookId } from '@shared/tracking-config';
 import type { UiPreferenceWriteSource } from '@shared/ui-preferences';
 import type {
+  ProductionArtifactRecord,
   ProductionOverview,
   ProductionProgressOverview,
   ProductionSelection,
   ProductionStage,
+  ProductionStepRequest,
+  ProductionStepRunView,
   ProductionValidationRequest,
   ProductionValidationResult,
 } from '@shared/production';
@@ -94,6 +97,7 @@ export interface AgentTurnInput {
   selectedNodeIds?: string[];
   choiceCardResponse?: AgentChoiceCardResponse;
   explicitSettings?: AgentExplicitSettings;
+  productionStep?: ProductionStepRequest;
 }
 
 type AgentTurnRequest = AgentTurnInput & { expectedRevision: string; expectedAccountScope?: string };
@@ -822,6 +826,13 @@ export const api = {
     await request(`/providers/${encodeURIComponent(providerId)}`, { method: 'DELETE' });
   },
 
+  async deleteSyncedComfyWorkflow(providerId: string, modelId: string): Promise<{ ok: boolean }> {
+    const query = new URLSearchParams({ modelId });
+    return request(`/providers/${encodeURIComponent(providerId)}/synced-workflows?${query.toString()}`, {
+      method: 'DELETE',
+    });
+  },
+
   async testProvider(providerId: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     return request(`/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST',
@@ -1010,6 +1021,32 @@ export const api = {
 
   async getProductionProgress(projectId: string): Promise<ProductionProgressOverview> {
     return request<ProductionProgressOverview>(`/production/projects/${encodeURIComponent(projectId)}/progress`);
+  },
+
+  async approveProductionStage(
+    projectId: string,
+    payload: { sessionId: string; stage: ProductionStage; artifactId?: string },
+  ): Promise<{ run: ProductionStepRunView | null }> {
+    return request<{ run: ProductionStepRunView | null }>(
+      `/production/projects/${encodeURIComponent(projectId)}/stage-run/approve`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    );
+  },
+
+  async cancelProductionStageRun(projectId: string, sessionId: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/production/projects/${encodeURIComponent(projectId)}/stage-run?sessionId=${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async getProductionStageArtifact(
+    projectId: string,
+    stage: ProductionStage,
+  ): Promise<{ artifact: ProductionArtifactRecord }> {
+    return request<{ artifact: ProductionArtifactRecord }>(
+      `/production/projects/${encodeURIComponent(projectId)}/stages/${encodeURIComponent(stage)}/artifact`,
+    );
   },
 
   async updateProductionGlobalSettings(selection: ProductionSelection): Promise<ProductionOverview> {

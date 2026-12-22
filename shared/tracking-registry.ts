@@ -348,6 +348,7 @@ export const UI_CLICK_REGISTRY = {
     switch_followup_mode: { tier: 'utility', navTarget: 'none' },
     send_message: { tier: 'core', navTarget: 'none' },
     stop_turn: { tier: 'core', navTarget: 'none' },
+    shuohao_stage_action: { tier: 'core', navTarget: 'none' },
   },
   agent_card: {
     confirm_choice: { tier: 'core', navTarget: 'none' },

@@ -1,5 +1,6 @@
 import type { ModelDescriptor, ModelModality, ProviderConfig, SyncedComfyWorkflow } from '../../shared/types.ts';
 import { COMFY_WORKFLOW_MODEL_PREFIX } from '../../shared/comfy-workflow-models.ts';
+import { BUILTIN_COMFY_WORKFLOWS, type BuiltinComfyWorkflow } from './comfyui-builtin-workflows.ts';
 
 interface ComfyInputs {
   required?: Record<string, unknown>;
@@ -34,6 +35,9 @@ export interface ComfyWorkflowConversion {
   promptInput: string;
   mode: string;
   defaultDurationSec?: number;
+  minReferenceImages?: number;
+  /** Reduced API graphs for each accepted reference count below the maximum. */
+  referenceVariants?: Record<string, Record<string, { class_type: string; inputs: Record<string, unknown> }>>;
 }
 
 function inputSpecs(info: ComfyNodeInfo | undefined): Record<string, unknown> {
@@ -186,6 +190,89 @@ function pruneToSaveNodes(
     }
   }
   return Object.fromEntries(Object.entries(workflow).filter(([id]) => keep.has(id)));
+}
+
+/**
+ * H3 FL2VA graphs take two distinct media tokens on first_frame / last_frame.
+ * Keep that semantic mode instead of treating them as generic references.
+ */
+function hasFirstLastFrameInputs(
+  workflow: Record<string, { class_type: string; inputs: Record<string, unknown> }>,
+): boolean {
+  const carriesReferenceToken = (node: { inputs: Record<string, unknown> } | undefined): boolean =>
+    Boolean(node && Object.values(node.inputs).some((value) =>
+      typeof value === 'string' && /\{\{REF_IMAGE_\d+\}\}/.test(value)));
+  for (const node of Object.values(workflow)) {
+    const first = node.inputs.first_frame;
+    const last = node.inputs.last_frame;
+    if (!isLinkValue(first) || !isLinkValue(last)) continue;
+    if (carriesReferenceToken(workflow[String(first[0])]) && carriesReferenceToken(workflow[String(last[0])])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Build the graph variant for a smaller reference-image count by following
+ * links from unused LoadImage nodes. An optional input disconnects that branch;
+ * a required input makes its consumer unusable, so the whole branch is
+ * removed. Returns null when the save node itself would disappear.
+ */
+function withoutOptionalReferenceBranches(
+  workflow: Record<string, { class_type: string; inputs: Record<string, unknown> }>,
+  objectInfo: Record<string, ComfyNodeInfo>,
+  saveIds: string[],
+  providedReferences: number,
+): Record<string, { class_type: string; inputs: Record<string, unknown> }> | null {
+  const isMissingReference = (value: unknown): boolean => typeof value === 'string' &&
+    [...value.matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].some((match) => Number(match[1]) > providedReferences);
+  const candidate = JSON.parse(JSON.stringify(workflow)) as typeof workflow;
+  const removed = new Set<string>();
+  for (const [id, node] of Object.entries(candidate)) {
+    if (Object.values(node.inputs).some(isMissingReference)) removed.add(id);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [id, node] of Object.entries(candidate)) {
+      if (removed.has(id)) continue;
+      const info = objectInfo[node.class_type];
+      const required = info?.input?.required && typeof info.input.required === 'object' ? info.input.required : {};
+      const optional = info?.input?.optional && typeof info.input.optional === 'object' ? info.input.optional : {};
+      for (const [name, value] of Object.entries(node.inputs)) {
+        if (!isLinkValue(value) || !removed.has(String(value[0]))) continue;
+        const rootName = name.includes('.') ? name.slice(0, name.indexOf('.')) : name;
+        let canOmit = rootName in optional && !(rootName in required);
+        if (!canOmit && name.includes('.')) {
+          // A COMFY_AUTOGROW_V3 socket group flattens to names such as
+          // images.image_3. The whole group is required, but trailing slots
+          // are optional up to the group's declared minimum.
+          const spec = (required[rootName] ?? optional[rootName]) as unknown;
+          if (Array.isArray(spec) && typeof spec[0] === 'string' && spec[0].toUpperCase() === 'COMFY_AUTOGROW_V3') {
+            const meta = spec[1] && typeof spec[1] === 'object'
+              ? spec[1] as { template?: { min?: unknown } }
+              : undefined;
+            const minimum = typeof meta?.template?.min === 'number' ? meta.template.min : 0;
+            canOmit = providedReferences >= minimum;
+          }
+        }
+        if (canOmit) {
+          delete node.inputs[name];
+          changed = true;
+        } else {
+          removed.add(id);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  if (saveIds.some((id) => removed.has(id) || !candidate[id])) return null;
+  const pruned = pruneToSaveNodes(candidate, saveIds);
+  if (saveIds.some((id) => !pruned[id])) return null;
+  if (Object.values(pruned).some((node) => Object.values(node.inputs).some(isMissingReference))) return null;
+  return pruned;
 }
 
 /**
@@ -511,6 +598,40 @@ export function convertUiWorkflowToApi(
       }
     }
   }
+  if (modality === 'video' && mode === 'reference-to-video' && hasFirstLastFrameInputs(workflow)) {
+    mode = 'first-last-frame';
+  }
+  let minReferenceImages: number | undefined;
+  let referenceVariants: Record<string, Record<string, { class_type: string; inputs: Record<string, unknown> }>> | undefined;
+  if (modality === 'image') {
+    const referenceIndexes = [...new Set(
+      [...JSON.stringify(workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => Number(match[1])),
+    )];
+    const maxReferences = referenceIndexes.length > 0 ? Math.max(...referenceIndexes) : 0;
+    if (maxReferences > 1) {
+      const saveIds = [...new Set(saveNodes.map(([id]) => id))];
+      const candidates: Record<string, ReturnType<typeof pruneToSaveNodes> | null> = {};
+      for (let count = 1; count < maxReferences; count++) {
+        candidates[String(count)] = withoutOptionalReferenceBranches(workflow, objectInfo, saveIds, count);
+      }
+      // Only accept a contiguous range below the maximum. A gap means that
+      // count cannot be represented by simply omitting optional branches.
+      for (let start = 1; start < maxReferences; start++) {
+        const variants: Record<string, ReturnType<typeof pruneToSaveNodes>> = {};
+        let contiguous = true;
+        for (let count = start; count < maxReferences; count++) {
+          const variant = candidates[String(count)];
+          if (!variant) { contiguous = false; break; }
+          variants[String(count)] = variant;
+        }
+        if (contiguous) {
+          referenceVariants = variants;
+          minReferenceImages = start;
+          break;
+        }
+      }
+    }
+  }
   return {
     workflow,
     modality,
@@ -518,6 +639,8 @@ export function convertUiWorkflowToApi(
     promptInput: binding.input,
     mode,
     defaultDurationSec,
+    ...(minReferenceImages !== undefined ? { minReferenceImages } : {}),
+    ...(referenceVariants ? { referenceVariants } : {}),
   };
 }
 
@@ -551,7 +674,7 @@ export function comfyWorkflowDescriptor(
     priceLabel: 'ComfyUI workflow',
     supportedModes: [mode],
     ...(referenceImageCount > 0 ? {
-      supportsReferenceImages: true,
+      ...(mode === 'first-last-frame' ? { supportsFirstLastFrame: true } : { supportsReferenceImages: true }),
       capabilities: { maxInputImages: referenceImageCount },
     } : {}),
     available: true,
@@ -569,6 +692,93 @@ function comfyHeaders(apiKey?: string): Record<string, string> {
   const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'OpenTV/1.0' };
   if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
   return headers;
+}
+
+export interface EnsureComfyWorkflowsOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Override for tests and callers that manage their own workflow set. */
+  workflows?: readonly BuiltinComfyWorkflow[];
+}
+
+export interface EnsureComfyWorkflowsResult {
+  /** Workflows uploaded to the remote ComfyUI during this call. */
+  installed: string[];
+  /** Workflows left untouched, with the reason. */
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+/**
+ * Make sure the workflows OpenTV ships for remote ComfyUI exist in the
+ * server's saved-workflow library. A missing workflow is only installed when
+ * the remote object_info can convert its graph, so unsupported nodes or
+ * missing model files do not leave broken entries behind.
+ */
+export async function ensureBuiltinRemoteComfyWorkflows(
+  provider: Pick<ProviderConfig, 'id' | 'baseUrl' | 'apiKey'>,
+  opts: EnsureComfyWorkflowsOptions = {},
+): Promise<EnsureComfyWorkflowsResult> {
+  const baseUrl = (provider.baseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error('Remote ComfyUI requires an HTTP(S) base URL.');
+  const workflows = opts.workflows ?? BUILTIN_COMFY_WORKFLOWS;
+  const result: EnsureComfyWorkflowsResult = { installed: [], skipped: [] };
+  if (workflows.length === 0) return result;
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 60_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const headers = comfyHeaders(provider.apiKey);
+
+  const infoRes = await fetch(`${baseUrl}/object_info`, { method: 'GET', headers, signal });
+  if (!infoRes.ok) throw new Error(`Remote ComfyUI /object_info returned HTTP ${infoRes.status}.`);
+  const objectInfo = (await infoRes.json()) as Record<string, ComfyNodeInfo>;
+
+  const listRes = await fetch(`${baseUrl}/userdata?dir=workflows&recurse=true`, { method: 'GET', headers, signal });
+  if (!listRes.ok) throw new Error(`Remote ComfyUI /userdata returned HTTP ${listRes.status}.`);
+  const rawNames = (await listRes.json()) as unknown;
+  const existing = new Set(
+    Array.isArray(rawNames) ? rawNames.filter((name): name is string => typeof name === 'string') : [],
+  );
+
+  for (const builtin of workflows) {
+    if (existing.has(builtin.path)) {
+      result.skipped.push({ path: builtin.path, reason: 'already exists' });
+      continue;
+    }
+    let converted: ComfyWorkflowConversion | null;
+    try {
+      converted = convertUiWorkflowToApi(builtin.workflow, objectInfo);
+    } catch (error) {
+      console.warn('[OpenTV] Failed to check built-in ComfyUI workflow:', error instanceof Error ? error.message : error);
+      converted = null;
+    }
+    if (!converted) {
+      result.skipped.push({
+        path: builtin.path,
+        reason: 'the remote ComfyUI does not provide the nodes or model files required by this workflow',
+      });
+      continue;
+    }
+    const writeRes = await fetch(
+      `${baseUrl}/userdata/${encodeURIComponent(`workflows/${builtin.path}`)}?overwrite=false`,
+      {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(builtin.workflow),
+        signal,
+      },
+    );
+    if (writeRes.status === 409) {
+      result.skipped.push({ path: builtin.path, reason: 'already exists' });
+      continue;
+    }
+    if (!writeRes.ok) {
+      throw new Error(
+        `Remote ComfyUI rejected the built-in workflow "${builtin.path}" (HTTP ${writeRes.status}).`,
+      );
+    }
+    existing.add(builtin.path);
+    result.installed.push(builtin.path);
+  }
+  return result;
 }
 
 /**
@@ -632,6 +842,8 @@ export async function discoverRemoteComfyWorkflows(
       modality: conversion.modality,
       mode: conversion.mode,
       ...(conversion.defaultDurationSec !== undefined ? { defaultDurationSec: conversion.defaultDurationSec } : {}),
+      ...(conversion.minReferenceImages !== undefined ? { minReferenceImages: conversion.minReferenceImages } : {}),
+      ...(conversion.referenceVariants ? { referenceVariants: conversion.referenceVariants } : {}),
       promptNodeId: conversion.promptNodeId,
       promptInput: conversion.promptInput,
       workflow: conversion.workflow,

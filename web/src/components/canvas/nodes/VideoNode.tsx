@@ -20,6 +20,7 @@ import {
   findCurrentModelForNode,
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
+import { modeScopedLegacyDefaults } from '@/components/canvas/modeDefaultModels';
 import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { formatMediaTime } from '@/utils/mediaPlayback';
@@ -212,7 +213,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       models,
       providers,
       accountStatus,
-      defaultModels,
+      defaultModels: modeScopedLegacyDefaults(defaultModels, 'video', mode),
     });
     updateNode(id, patch);
     const autoSwitchToast = buildModeSwitchAutoModelToast({

@@ -2,6 +2,8 @@ import type { StoreApi } from 'zustand';
 import type { RunConfirmation } from '@shared/run-review';
 import type { CanvasDocument, CanvasNode } from '@shared/types';
 import { isLocalCodingAgentModel } from '@shared/local-agent-models';
+import { defaultModelForMode } from '@shared/model-defaults';
+import { normalizeVideoMode } from '@shared/node-validation';
 import {
   confirmVideoSettings,
   evaluateCanvasNodeAvailability,
@@ -69,7 +71,11 @@ export async function evaluateNodesForRun(
       node,
       canvas,
       plannedNodeIds,
-      preferredVideoModelId: userSettings.defaultModels?.video,
+      preferredVideoModelId: defaultModelForMode(
+        userSettings.defaultModels,
+        'video',
+        normalizeVideoMode(node.data.mode, node.data.model),
+      ),
       models,
       textModels: textSelection.textModels,
       selectedTextModelId: textSelection.selectedModelId,

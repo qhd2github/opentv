@@ -9,6 +9,7 @@ import {
   PRODUCTION_STAGES,
   productionStagesFromRequest,
   type ProductionOverview,
+  type ProductionProgressOverview,
   type ProductionBackendInfo,
   type ProductionValidationResult,
   type ProductionSelection,
@@ -82,10 +83,10 @@ describe('OpenTV production backend contract and switching', () => {
     assert.equal(accepted.ok, true);
     const canvas = await store.getCanvas(project.id);
     await store.updateCanvas(project.id, canvas.id, { nodes: [
-      { id: 'script-main', type: 'script', position: { x: 0, y: 0 }, data: { status: 'idle' } },
-      { id: 'shot1-img', type: 'image', position: { x: 0, y: 100 }, data: { status: 'completed' } },
-      { id: 'shot1-vid', type: 'video', position: { x: 200, y: 100 }, data: { status: 'running' } },
-      { id: 'shot1-audio', type: 'audio', position: { x: 200, y: 200 }, data: { status: 'error' } },
+      { id: 'script-main', type: 'script', position: { x: 0, y: 0 }, data: { label: 'Script', nodeType: 'script', status: 'idle' } },
+      { id: 'shot1-img', type: 'image', position: { x: 0, y: 100 }, data: { label: 'Shot 1', nodeType: 'image', status: 'completed' } },
+      { id: 'shot1-vid', type: 'video', position: { x: 200, y: 100 }, data: { label: 'Shot 1 video', nodeType: 'video', status: 'running' } },
+      { id: 'shot1-audio', type: 'audio', position: { x: 200, y: 200 }, data: { label: 'Shot 1 audio', nodeType: 'audio', status: 'error' } },
     ] });
     const after = await service.getProgressOverview(project.id);
     assert.equal(after.stages.find((item) => item.stage === 'outline')?.accepted, true);
@@ -303,6 +304,14 @@ describe('OpenTV production backend contract and switching', () => {
       assert.equal(rejected.status, 400);
       assert.equal((await rejected.json() as { code?: string }).code, 'PRODUCTION_BACKEND_UNKNOWN');
 
+      const staged = await server.production.buildStagedAgentContext(project.project.id, 'sess-api', { action: 'start' });
+      assert.equal(staged.executionMode, 'canvas-only');
+      const progressBefore = await (await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/progress`,
+      )).json() as ProductionProgressOverview;
+      assert.equal(progressBefore.stageRun?.currentStage, 'outline');
+      assert.equal(progressBefore.stageRun?.status, 'running');
+
       const outline = JSON.parse(await readFile(path.join(SHUOHAO_ROOT, 'novel-outline', 'examples', '渡口-outline.json'), 'utf8')) as unknown;
       const validated = await server.app.request(`/api/production/projects/${encodeURIComponent(project.project.id)}/stages/outline/validate`, {
         method: 'POST',
@@ -314,6 +323,46 @@ describe('OpenTV production backend contract and switching', () => {
       assert.equal(result.ok, true);
       assert.equal(result.backendId, 'shuohao');
       assert.ok(result.artifactId);
+
+      const reviewProgress = await (await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/progress`,
+      )).json() as ProductionProgressOverview;
+      assert.equal(reviewProgress.stageRun?.status, 'review');
+      const artifactResponse = await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/stages/outline/artifact`,
+      );
+      assert.equal(artifactResponse.status, 200);
+      assert.deepEqual(
+        ((await artifactResponse.json()) as { artifact: { data: unknown } }).artifact.data,
+        outline,
+      );
+      const approved = await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/stage-run/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: 'sess-api', stage: 'outline', artifactId: result.artifactId }),
+        },
+      );
+      assert.equal(approved.status, 200);
+      const approvedBody = await approved.json() as { run: { currentStage: string | null; stages: Array<{ stage: string; approved: boolean }> } };
+      assert.equal(approvedBody.run.currentStage, 'characters');
+      assert.equal(approvedBody.run.stages.find((item) => item.stage === 'outline')?.approved, true);
+      const outOfOrder = await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/stage-run/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: 'sess-api', stage: 'characters' }),
+        },
+      );
+      assert.equal(outOfOrder.status, 409);
+      assert.equal((await outOfOrder.json() as { code?: string }).code, 'PRODUCTION_STAGE_NOT_ACCEPTED');
+      const cancelled = await server.app.request(
+        `/api/production/projects/${encodeURIComponent(project.project.id)}/stage-run?sessionId=sess-api`,
+        { method: 'DELETE' },
+      );
+      assert.deepEqual(await cancelled.json(), { ok: true });
     } finally {
       await server.close();
     }
@@ -367,6 +416,19 @@ describe('OpenTV production backend contract and switching', () => {
     assert.equal(await service.buildAgentContext(project.id, '这个镜头1的场景不对，请重出图片'), null);
     assert.equal(await service.buildAgentContext(project.id, '检查下目前生成的分镜有用到 shuohao 吗'), null);
 
+    // Common conversational phrasing uses bare 做 rather than 做成/制作.
+    const bare = await service.buildAgentContext(project.id, '我要做一个掩耳盗铃的故事');
+    assert.ok(bare, 'a bare 做...故事 request should mount the complete pipeline');
+    assert.deepEqual(bare.stages, ['outline', 'characters', 'art', 'script', 'staging', 'storyboard']);
+    assert.equal(bare.executionMode, 'canvas-only');
+    const bareContinuation = await service.buildAgentContext(
+      project.id,
+      '继续完成刚才的任务',
+      ['我要做一个掩耳盗铃的故事'],
+    );
+    assert.ok(bareContinuation, 'continuing a bare creative request must inherit its blueprint intent');
+    assert.equal(bareContinuation.executionMode, 'canvas-only');
+
     const explicit = await service.buildAgentContext(project.id, '/novel-outline 给我一个60秒剧本');
     assert.ok(explicit);
     assert.deepEqual(explicit.stages, ['outline']);
@@ -382,6 +444,124 @@ describe('OpenTV production backend contract and switching', () => {
     assert.deepEqual(continued.stages, ['outline', 'characters', 'art', 'script', 'staging', 'storyboard']);
     assert.equal(continued.executionMode, 'canvas-only');
     assert.match(continued.prompt, /<production_blueprint mode="canvas-only">/);
+  });
+
+  it('forces a staged shuohao run with explicit per-stage review and approval gates', async () => {
+    const { service, project } = await makeService();
+    const readExample = async (skill: string, file: string) =>
+      JSON.parse(await readFile(path.join(SHUOHAO_ROOT, skill, 'examples', file), 'utf8')) as unknown;
+    const outline = await readExample('novel-outline', '渡口-outline.json');
+    const characters = await readExample('novel-characters', '渡口-cast.json');
+    const art = await readExample('novel-art', '渡口-art.json');
+    const script = await readExample('novel-script', '渡口-script.json');
+    const staging = await readExample('novel-staging', '渡口-staging.json');
+    const storyboard = await readExample('novel-storyboard', '渡口-storyboard.json');
+    const sourceText = await readFile(path.join(SHUOHAO_ROOT, 'novel-characters', 'examples', '渡口.txt'), 'utf8');
+    const sessionId = 'sess-staged';
+    const isCode = (code: string) => (error: unknown) =>
+      error instanceof ProductionBackendError && error.code === code;
+
+    const first = await service.buildStagedAgentContext(project.id, sessionId, { action: 'start' });
+    assert.equal(first.executionMode, 'canvas-only');
+    assert.deepEqual(first.stages, ['outline']);
+    assert.match(first.prompt, /<production_skill stage="outline"/);
+    assert.doesNotMatch(first.prompt, /<production_skill stage="characters"/);
+    assert.match(first.prompt, /<production_review_gate stage="outline" index="1" total="6">/);
+    assert.match(first.prompt, /STAGED REVIEW MODE/);
+    assert.equal(await service.hasActiveStageRun(project.id, sessionId), true);
+    let view = await service.getStepRunView(project.id);
+    assert.equal(view?.status, 'running');
+    assert.equal(view?.currentStage, 'outline');
+
+    await assert.rejects(
+      () => service.buildStagedAgentContext(project.id, sessionId, { action: 'start' }),
+      isCode('PRODUCTION_STAGE_RUN_ACTIVE'),
+    );
+    await assert.rejects(
+      () => service.buildStagedAgentContext(project.id, sessionId, { action: 'stage', stage: 'characters' }),
+      isCode('PRODUCTION_STAGE_OUT_OF_ORDER'),
+    );
+
+    const outlineResult = await service.validateArtifact(project.id, 'outline', { artifact: outline });
+    assert.equal(outlineResult.ok, true);
+    view = await service.getStepRunView(project.id);
+    assert.equal(view?.status, 'review');
+    assert.equal(view?.stages.find((item) => item.stage === 'outline')?.approved, false);
+    await assert.rejects(
+      () => service.buildStagedAgentContext(project.id, sessionId, { action: 'stage', stage: 'outline' }),
+      isCode('PRODUCTION_STAGE_REVIEW_REQUIRED'),
+    );
+    await assert.rejects(
+      () => service.approveStepRun(project.id, { sessionId, stage: 'characters' }),
+      isCode('PRODUCTION_STAGE_OUT_OF_ORDER'),
+    );
+    await assert.rejects(
+      () => service.approveStepRun(project.id, { sessionId, stage: 'outline', artifactId: 'not-the-latest' }),
+      isCode('PRODUCTION_ARTIFACT_CHANGED'),
+    );
+
+    const afterOutline = await service.approveStepRun(project.id, { sessionId, stage: 'outline' });
+    assert.equal(afterOutline?.status, 'running');
+    assert.equal(afterOutline?.currentStage, 'characters');
+    assert.equal(afterOutline?.stages.find((item) => item.stage === 'outline')?.approved, true);
+
+    const second = await service.buildStagedAgentContext(project.id, sessionId, { action: 'stage', stage: 'characters' });
+    assert.deepEqual(second.stages, ['characters']);
+    assert.match(second.prompt, /<production_skill stage="characters"/);
+    assert.doesNotMatch(second.prompt, /<production_skill stage="outline"/);
+    assert.match(second.prompt, new RegExp(outlineResult.artifactId ?? ''));
+    assert.match(second.prompt, /<production_review_gate stage="characters" index="2" total="6">/);
+    await assert.rejects(
+      () => service.approveStepRun(project.id, { sessionId, stage: 'characters' }),
+      isCode('PRODUCTION_STAGE_NOT_ACCEPTED'),
+    );
+
+    const remaining: Array<{
+      stage: ProductionStage;
+      artifact: unknown;
+      inputs?: Partial<Record<ProductionStage, unknown>>;
+      sourceText?: string;
+    }> = [
+      { stage: 'characters', artifact: characters, sourceText },
+      { stage: 'art', artifact: art, inputs: { characters } },
+      { stage: 'script', artifact: script, inputs: { outline, art } },
+      { stage: 'staging', artifact: staging, inputs: { script, art } },
+      { stage: 'storyboard', artifact: storyboard, inputs: { outline, characters, art, script } },
+    ];
+    for (const item of remaining) {
+      const nextContext = await service.buildStagedAgentContext(project.id, sessionId, {
+        action: 'stage', stage: item.stage,
+      });
+      assert.equal(nextContext.executionMode, 'canvas-only');
+      assert.deepEqual(nextContext.stages, [item.stage]);
+      assert.match(nextContext.prompt, new RegExp(`<production_skill stage="${item.stage}"`));
+      const validated = await service.validateArtifact(project.id, item.stage, {
+        artifact: item.artifact,
+        ...(item.inputs ? { inputs: item.inputs } : {}),
+        ...(item.sourceText ? { sourceText: item.sourceText } : {}),
+      });
+      assert.equal(validated.ok, true, `${item.stage}: ${validated.output}`);
+      const approved = await service.approveStepRun(project.id, { sessionId, stage: item.stage });
+      assert.equal(approved?.stages.find((entry) => entry.stage === item.stage)?.approved, true);
+    }
+
+    view = await service.getStepRunView(project.id);
+    assert.equal(view?.status, 'complete');
+    assert.equal(view?.currentStage, null);
+    assert.equal(view?.stages.every((item) => item.approved), true);
+    assert.equal(await service.hasActiveStageRun(project.id, sessionId), false);
+    const latest = await service.getLatestStageArtifact(project.id, 'storyboard');
+    assert.ok(latest);
+    assert.deepEqual(latest.data, storyboard);
+
+    // Completing the six reviews unlocks a fresh staged run.
+    const restarted = await service.buildStagedAgentContext(project.id, sessionId, { action: 'start' });
+    assert.deepEqual(restarted.stages, ['outline']);
+    view = await service.getStepRunView(project.id);
+    assert.equal(view?.currentStage, 'outline');
+    assert.equal(view?.stages.some((item) => item.approved), false);
+    assert.equal(await service.cancelStepRun(project.id, sessionId), true);
+    assert.equal(await service.getStepRunView(project.id), null);
   });
 
   it('reuses accepted shuohao prerequisites instead of re-mounting them and points at their envelopes', async () => {
@@ -481,5 +661,17 @@ describe('OpenTV production backend contract and switching', () => {
     assert.equal(requests.length, 3);
     assert.doesNotMatch(requests[2]!, /&lt;production_backend/);
     assert.doesNotMatch(requests[2]!, /opentv_production_validate_artifact/);
+
+    const stagedSession = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
+    await runtime.sendMessage(project.id, stagedSession.id, {
+      content: 'Start the staged workflow',
+      productionStep: { action: 'start' },
+    });
+    assert.equal(requests.length, 4);
+    assert.match(requests[3]!, /&lt;production_skill stage="outline"/);
+    assert.match(requests[3]!, /&lt;production_review_gate stage="outline" index="1" total="6"&gt;/);
+    assert.match(requests[3]!, /STAGED REVIEW MODE/);
+    assert.doesNotMatch(requests[3]!, /&lt;production_skill stage="characters"/);
+    assert.doesNotMatch(requests[3]!, /&lt;production_blueprint/);
   });
 });

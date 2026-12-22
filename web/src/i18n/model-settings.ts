@@ -1,0 +1,91 @@
+export const enModelSettings = {
+  groups: {
+    text: 'Text & script',
+    image: 'Image generation',
+    video: 'Video generation',
+    audio: 'Audio generation',
+  },
+  types: {
+    'text-to-image': 'Text to Image',
+    'image-to-image': 'Image to Image',
+    'text-to-video': 'Text to Video',
+    'image-to-video': 'Image to Video',
+    'first-last-frame': 'First & Last Frame',
+    'reference-to-video': 'Reference to Video',
+    'video-extend': 'Video Extend',
+    'video-to-video': 'Video Edit',
+    lipsync: 'Lip Sync',
+    upscale: 'Upscale',
+    'text-to-speech': 'Voiceover',
+    'text-to-music': 'Music',
+    'text-to-sfx': 'Sound Effects',
+  },
+  filter: {
+    label: 'Generation type filter',
+    allTypes: 'All types',
+  },
+  defaults: {
+    selectModel: 'Select a model',
+    noModels: 'No compatible models',
+  },
+  setDefaultSaved: (name: string, type: string) => `Set ${name} as the default for ${type}`,
+  setDefaultDescription: (name: string, type: string) => `Set ${name} as the default ${type} model`,
+  removeWorkflow: {
+    action: 'Remove workflow',
+    named: (name: string) => `Remove workflow ${name}`,
+    title: 'Remove workflow?',
+    description: (name: string) =>
+      `Remove “${name}” from OpenTV's model list. The workflow stays in ComfyUI and will be skipped on future syncs.`,
+    confirm: 'Remove',
+    cancel: 'Cancel',
+    removing: 'Removing…',
+    removed: (name: string) => `Removed ${name}`,
+    error: 'Could not remove the workflow',
+  },
+};
+
+export const zhModelSettings = {
+  groups: {
+    text: '文本与脚本',
+    image: '图片生成',
+    video: '视频生成',
+    audio: '音频生成',
+  },
+  types: {
+    'text-to-image': '文生图',
+    'image-to-image': '图生图',
+    'text-to-video': '文生视频',
+    'image-to-video': '图生视频',
+    'first-last-frame': '首尾帧',
+    'reference-to-video': '参考图生视频',
+    'video-extend': '视频续写',
+    'video-to-video': '视频编辑',
+    lipsync: '对口型',
+    upscale: '高清放大',
+    'text-to-speech': '配音',
+    'text-to-music': '音乐',
+    'text-to-sfx': '音效',
+  },
+  filter: {
+    label: '生成类型筛选',
+    allTypes: '全部类型',
+  },
+  defaults: {
+    selectModel: '选择模型',
+    noModels: '暂无兼容模型',
+  },
+  setDefaultSaved: (name: string, type: string) => `已将 ${name} 设为${type}默认模型`,
+  setDefaultDescription: (name: string, type: string) => `将 ${name} 设为默认${type}模型`,
+  removeWorkflow: {
+    action: '移除工作流',
+    named: (name: string) => `移除工作流 ${name}`,
+    title: '移除工作流？',
+    description: (name: string) =>
+      `将「${name}」从 OpenTV 模型列表移除。远端 ComfyUI 中的工作流文件不会被删除，后续同步也会跳过它。`,
+    confirm: '移除',
+    cancel: '取消',
+    removing: '移除中…',
+    removed: (name: string) => `已移除 ${name}`,
+    error: '移除工作流失败',
+  },
+};

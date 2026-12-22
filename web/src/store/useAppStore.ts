@@ -51,7 +51,8 @@ import {
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
+import { DEFAULT_MODEL_BY_MODALITY, MODEL_DEFAULT_MODE_FIELDS, defaultModelForMode } from '@shared/model-defaults';
+import { modeScopedLegacyDefaults } from '../components/canvas/modeDefaultModels';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
@@ -584,7 +585,14 @@ export function selectDefaultAudioModel(
   mode: string,
 ) {
   const matching = models.filter(model => model.modality === 'audio' && modelMatchesMediaMode(model, 'audio', mode));
-  return selectMediaModel(matching, providers, accountStatus?.signedIn, 'audio', userSettings.defaultModels?.audio, mode);
+  return selectMediaModel(
+    matching,
+    providers,
+    accountStatus?.signedIn,
+    'audio',
+    defaultModelForMode(userSettings.defaultModels, 'audio', mode),
+    mode,
+  );
 }
 
 function sortSessionsDesc(list: AgentSession[]): AgentSession[] {
@@ -714,7 +722,7 @@ function makeDefaultNodeData(
   } else if (nodeType === 'image') {
     const mode = requestedMode || 'text-to-image';
     const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'image', userSettings.defaultModels?.image, mode,
+      models, providers, accountStatus?.signedIn, 'image', defaultModelForMode(userSettings.defaultModels, 'image', mode), mode,
     );
     const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.image);
     if (modelId) base.model = modelId;
@@ -726,7 +734,7 @@ function makeDefaultNodeData(
     base.mode = mode;
     base.durationSec = 5;
     base.generateAudio = false;
-    const preferred = userSettings.defaultModels?.video;
+    const preferred = defaultModelForMode(userSettings.defaultModels, 'video', mode);
     if (mode === 'video-extend' && preferred?.startsWith('opendesign:') &&
       (state.modelsStatus !== 'ready' || state.modelWarnings.some(warning => warning.code === 'media_catalog_failed'))) {
       return { ...base, model: preferred, providerId: 'opendesign-account' };
@@ -1021,7 +1029,7 @@ export interface AppState extends ConfirmationState {
   refreshMcpConfig: (reason?: 'boot' | 'recovered') => Promise<void>;
   refreshSettings: () => Promise<void>;
   updateUserSettings: (patch: Partial<UserSettingsConfig>) => Promise<boolean>;
-  setDefaultModel: (model: ModelDescriptor) => Promise<boolean>;
+  setDefaultModel: (model: ModelDescriptor, mode?: string) => Promise<boolean>;
   setDefaultAgent: (agentId: string, modelId?: string, reasoning?: string) => Promise<void>;
   rememberAgentSelection: (next: { agentId: string; modelId?: string; reasoning?: string }) => Promise<void>;
   inspectLocalAgent: (agentId: string) => Promise<LocalAgentInfo | null>;
@@ -3188,7 +3196,7 @@ function createAppStore(
             models: state.models,
             providers: state.providers,
             accountStatus: state.accountStatus,
-            defaultModels: state.userSettings.defaultModels,
+            defaultModels: modeScopedLegacyDefaults(state.userSettings.defaultModels, 'video', autoMode),
           });
           state.updateNode(targetId, { ...modePatch, mode: autoMode }, false);
         });
@@ -4079,7 +4087,7 @@ function createAppStore(
     }
   },
 
-  setDefaultModel: async (model) => {
+  setDefaultModel: async (model, mode) => {
     if (!isModelAvailable(model)) {
       const isZh = get().locale === 'zh-CN';
       get().pushToast(
@@ -4089,7 +4097,10 @@ function createAppStore(
       );
       return false;
     }
-    const defaultModels = { [model.modality]: model.id };
+    const modeField = mode && model.modality !== 'text' ? MODEL_DEFAULT_MODE_FIELDS[model.modality] : undefined;
+    const defaultModels = modeField && mode
+      ? { [modeField]: { [mode]: model.id } }
+      : { [model.modality]: model.id };
     try {
       const version = permissionVersion;
       const userSettings = settingsSnapshot(await api.updateSettings({ defaultModels }), version);

@@ -3950,3 +3950,18 @@
   justify-content: flex-end;
   gap: var(--od-space-4);
 }
+
+.otv-shuohao-step-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-4) var(--od-space-8);
+  margin-bottom: var(--od-space-6);
+}
+
+.otv-shuohao-step-hint {
+  min-width: 0;
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  line-height: 1.4;
+}

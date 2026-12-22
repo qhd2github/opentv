@@ -259,6 +259,22 @@
   border-top: 1px solid var(--otv-border-subtle);
 }
 
+.otv-sc-default-group + .otv-sc-default-group {
+  border-top: 1px solid var(--otv-border);
+}
+
+.otv-sc-default-group-title {
+  padding: var(--od-space-10) var(--od-space-18) var(--od-space-4);
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.otv-sc-default-group-title + .otv-sc-row {
+  padding-top: var(--od-space-8);
+}
+
 .otv-sc-row-info {
   flex: 1 1 auto;
   min-width: 0;
@@ -735,6 +751,17 @@
 .otv-sc-seg-count {
   font-size: var(--od-text-xs);
   color: var(--otv-text-3);
+}
+
+.otv-sc-filter-bar--type {
+  justify-content: flex-start;
+}
+
+.otv-sc-type-count {
+  margin-left: var(--od-space-4);
+  font-size: var(--od-text-xs);
+  color: var(--otv-text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .otv-sc-model-list {

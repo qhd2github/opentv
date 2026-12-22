@@ -8,6 +8,7 @@ import { normalizeImageMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
+import { modeScopedLegacyDefaults } from '@/components/canvas/modeDefaultModels';
 import { useAppStore } from '@/store/useAppStore';
 import {
   formatShortModelName,
@@ -88,7 +89,7 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       models,
       providers,
       accountStatus,
-      defaultModels,
+      defaultModels: modeScopedLegacyDefaults(defaultModels, 'image', mode),
     });
     updateNode(id, patch);
     selectNode(id);

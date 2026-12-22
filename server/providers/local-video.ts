@@ -1383,13 +1383,21 @@ export async function generateLocalWorkflowMedia(opts: {
   const refIndexes = [...new Set([...JSON.stringify(opts.workflow.workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => Number(match[1])))];
   const requiredReferences = refIndexes.length > 0 ? Math.max(...refIndexes) : 0;
   const providedReferences = opts.referenceImages?.length ?? 0;
-  if (requiredReferences > 0 && providedReferences !== requiredReferences) {
-    throw new Error(`This workflow needs ${requiredReferences} reference image(s); received ${providedReferences}.`);
+  const minimumReferences = requiredReferences > 0
+    ? Math.max(1, Math.min(requiredReferences, opts.workflow.minReferenceImages ?? requiredReferences))
+    : 0;
+  const reducedWorkflow = providedReferences < requiredReferences
+    ? opts.workflow.referenceVariants?.[String(providedReferences)]
+    : undefined;
+  if (requiredReferences > 0 && (providedReferences > requiredReferences || (providedReferences < requiredReferences && !reducedWorkflow))) {
+    throw new Error(minimumReferences === requiredReferences
+      ? `This workflow needs ${requiredReferences} reference image(s); received ${providedReferences}.`
+      : `This workflow accepts ${minimumReferences}-${requiredReferences} reference images; received ${providedReferences}.`);
   }
   const uploadedReferences: string[] = [];
   if (requiredReferences > 0) {
     const cleanBaseUrl = cleanHttpBaseUrl(opts.baseUrl);
-    for (let i = 0; i < requiredReferences; i++) {
+    for (let i = 0; i < providedReferences; i++) {
       await opts.onProgress?.(`Uploading reference image ${i + 1} to local server...`);
       uploadedReferences.push(await uploadComfyImage(
         cleanBaseUrl, opts.apiKey, opts.referenceImages![i], `workflow_ref_${i + 1}.png`, opts.signal,
@@ -1419,7 +1427,8 @@ export async function generateLocalWorkflowMedia(opts: {
     }
     return value;
   };
-  const workflow = substitute(JSON.parse(JSON.stringify(opts.workflow.workflow))) as Record<string, unknown>;
+  const prepared = JSON.parse(JSON.stringify(reducedWorkflow ?? opts.workflow.workflow)) as Record<string, unknown>;
+  const workflow = substitute(prepared) as Record<string, unknown>;
   if (!placed) throw new Error('The synced audio workflow is missing its prompt placeholder. Sync models again.');
   return runComfyPromptAndDownload({
     baseUrl: cleanHttpBaseUrl(opts.baseUrl),

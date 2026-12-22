@@ -8,6 +8,7 @@ import { enExportTask } from './export-task.ts';
 import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { enProduction } from './production.ts';
+import { enModelSettings } from './model-settings.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
@@ -788,4 +789,5 @@ export const en = {
     },
   },
   voiceCompanion: voiceCompanionEn, openskydive: openskydiveEn, telemetry: enTelemetry, production: enProduction,
+  modelSettings: enModelSettings,
 } as const;

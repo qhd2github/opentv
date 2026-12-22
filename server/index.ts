@@ -150,7 +150,8 @@ import { runLocalH3Doctor, validateLocalWorkflowTemplate } from './providers/loc
 import {
   createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
-import { isModelAvailable } from '../shared/model-capabilities.ts';
+import { isModelAvailable, modelMatchesMediaMode } from '../shared/model-capabilities.ts';
+import { MODEL_DEFAULT_MODE_FIELDS, MODEL_DEFAULT_MODES } from '../shared/model-defaults.ts';
 import { currentTextTarget } from './agents/text-target.ts';
 import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
@@ -158,7 +159,7 @@ import { SkillStore, SkillStoreError, type SkillStoreOptions } from './skills/st
 import { ProductionBackendError } from './production/backend.ts';
 import { createProductionRegistry, type ProductionRegistry } from './production/registry.ts';
 import { ProductionService } from './production/service.ts';
-import { isProductionStage } from '../shared/production.ts';
+import { isProductionStage, type ProductionStepRequest } from '../shared/production.ts';
 import {
   ALLOWED_SKILL_TEXT_EXTENSIONS,
   isSkillCategory,
@@ -269,8 +270,22 @@ function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
 
 // The new asynchronous composer, queued follow-ups and the blocking API
 // share one contract. The client cannot supply a transport URL or signal.
+function readProductionStep(raw: unknown): ProductionStepRequest | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const body = raw as { action?: unknown; stage?: unknown };
+  if (body.action !== 'start' && body.action !== 'stage' && body.action !== 'revise') return null;
+  if (body.stage !== undefined && (typeof body.stage !== 'string' || !isProductionStage(body.stage))) return null;
+  return {
+    action: body.action,
+    ...(body.stage !== undefined ? { stage: body.stage as ProductionStepRequest['stage'] } : {}),
+  };
+}
+
 function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput | undefined {
-  const body = raw as SendAgentMessageInput;
+  const body = raw as SendAgentMessageInput | null | undefined;
+  const productionStep = readProductionStep(body?.productionStep);
+  if (productionStep === null) return;
   if (!body || typeof body.content !== 'string'
     || (body.singleReference !== undefined && (typeof body.singleReference !== 'string' || body.singleReference.length > 8000))
     || (body.mode !== undefined && !['auto', 'canvas-only', 'plan'].includes(body.mode))
@@ -291,6 +306,7 @@ function readAgentInput(raw: unknown, projectId: string): SendAgentMessageInput 
     content, singleReference: body.singleReference, agentId, modelId, reasoning, mode, permissionMode, followUpMode, mentions,
     ...(skillIds?.length ? { skillIds: skillIds.map(id => id.trim()) } : {}),
     selectedNodeIds, expectedRevision, explicitSettings, choiceCardResponse, canvasId, requestId,
+    ...(productionStep ? { productionStep } : {}),
     attachments: body.attachments?.map(asset => storedAsset(asset, projectId)),
   };
 }
@@ -508,6 +524,10 @@ export async function createServer(
     if (err instanceof VideoRecoveryAccessError) {
       recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
+    }
+    if (err instanceof ProductionBackendError) {
+      recordServerError(err.statusCode, err.code);
+      return c.json({ error: err.message, code: err.code }, err.statusCode as 400 | 409 | 500);
     }
     const failure = operationFailure(err);
     if (failure) {
@@ -2466,6 +2486,13 @@ export async function createServer(
     return c.json({ ok });
   });
 
+  api.delete('/providers/:id/synced-workflows', async (c) => {
+    const modelId = c.req.query('modelId')?.trim();
+    if (!modelId) return c.json({ error: 'modelId is required.' }, 400);
+    const ok = await providers.removeSyncedComfyWorkflow(c.req.param('id'), modelId);
+    return c.json({ ok });
+  });
+
   api.post('/providers/:id/test', async (c) => {
     const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -2775,7 +2802,24 @@ export async function createServer(
         if (!modelId || modelId === prevDefaults[modality]) continue;
         changed.push({ modality, modelId });
       }
-      if (changed.length > 0) {
+      const modeChanges: Array<{ modality: 'image' | 'video' | 'audio'; mode: string; modelId: string }> = [];
+      for (const modality of ['image', 'video', 'audio'] as const) {
+        const field = MODEL_DEFAULT_MODE_FIELDS[modality];
+        const rawModes = body.defaultModels[field];
+        if (!rawModes || typeof rawModes !== 'object' || Array.isArray(rawModes)) continue;
+        const allowed = new Set<string>(MODEL_DEFAULT_MODES[modality]);
+        const previousModes = (prevDefaults[field] ?? {}) as Record<string, unknown>;
+        for (const [mode, raw] of Object.entries(rawModes)) {
+          if (typeof raw !== 'string') continue;
+          if (!allowed.has(mode)) {
+            return c.json({ error: `"${mode}" is not a valid ${modality} generation type.` }, 400);
+          }
+          const modelId = raw.trim();
+          if (!modelId || modelId === previousModes[mode]) continue;
+          modeChanges.push({ modality, mode, modelId });
+        }
+      }
+      if (changed.length > 0 || modeChanges.length > 0) {
         if (http.signal.aborted && proxyPending()) return c.body(null, 503);
         const catalog = await providers.listModels({});
         for (const { modality, modelId } of changed) {
@@ -2796,6 +2840,30 @@ export async function createServer(
                   ? `模型「${sameModality.displayName}」当前不可用（${sameModality.disabledReason}），无法设为默认。`
                   : `模型「${sameModality.displayName}」当前不可用，无法设为默认。`,
               },
+              400,
+            );
+          }
+        }
+        for (const { modality, mode, modelId } of modeChanges) {
+          const sameModality = catalog.find((m) => m.id === modelId && m.modality === modality);
+          const otherModality = sameModality ? undefined : catalog.find((m) => m.id === modelId);
+          if (otherModality) {
+            return c.json(
+              { error: `Model "${otherModality.displayName}" is a ${otherModality.modality} model and cannot be the default for ${mode}.` },
+              400,
+            );
+          }
+          if (sameModality && !isModelAvailable(sameModality)) {
+            return c.json(
+              { error: sameModality.disabledReason
+                ? `Model "${sameModality.displayName}" is unavailable (${sameModality.disabledReason}) and cannot be set as default.`
+                : `Model "${sameModality.displayName}" is unavailable and cannot be set as default.` },
+              400,
+            );
+          }
+          if (sameModality && !modelMatchesMediaMode(sameModality, modality, mode)) {
+            return c.json(
+              { error: `Model "${sameModality.displayName}" does not support the ${mode} generation type.` },
               400,
             );
           }
@@ -3457,6 +3525,64 @@ export async function createServer(
     if (!canReadProject(c, projectId)) return c.notFound();
     try {
       return c.json(await production.getProgressOverview(projectId));
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.post('/production/projects/:id/stage-run/approve', async (c) => {
+    const projectId = c.req.param('id');
+    if (!canReadProject(c, projectId)) return c.notFound();
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid staged approval request.', code: 'PRODUCTION_STAGE_RUN_INVALID' }, 400);
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'Invalid staged approval request.', code: 'PRODUCTION_STAGE_RUN_INVALID' }, 400);
+    }
+    const body = raw as { stage?: unknown; artifactId?: unknown; sessionId?: unknown };
+    if (
+      typeof body.stage !== 'string' || !isProductionStage(body.stage) ||
+      typeof body.sessionId !== 'string' || !body.sessionId.trim() ||
+      (body.artifactId !== undefined && typeof body.artifactId !== 'string')
+    ) {
+      return c.json({ error: 'Invalid staged approval request.', code: 'PRODUCTION_STAGE_RUN_INVALID' }, 400);
+    }
+    try {
+      const run = await production.approveStepRun(projectId, {
+        sessionId: body.sessionId,
+        stage: body.stage,
+        ...(body.artifactId ? { artifactId: body.artifactId } : {}),
+      });
+      return c.json({ run });
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.delete('/production/projects/:id/stage-run', async (c) => {
+    const projectId = c.req.param('id');
+    if (!canReadProject(c, projectId)) return c.notFound();
+    const sessionId = c.req.query('sessionId')?.trim();
+    if (!sessionId) return c.json({ error: 'sessionId is required.' }, 400);
+    try {
+      return c.json({ ok: await production.cancelStepRun(projectId, sessionId) });
+    } catch (error) {
+      return productionError(c, error);
+    }
+  });
+
+  api.get('/production/projects/:id/stages/:stage/artifact', async (c) => {
+    const projectId = c.req.param('id');
+    const stage = c.req.param('stage');
+    if (!isProductionStage(stage)) return c.json({ error: 'Unknown production stage.' }, 400);
+    if (!canReadProject(c, projectId)) return c.notFound();
+    try {
+      const artifact = await production.getLatestStageArtifact(projectId, stage);
+      if (!artifact) return c.json({ error: 'No validated artifact for this stage yet.' }, 404);
+      return c.json({ artifact });
     } catch (error) {
       return productionError(c, error);
     }

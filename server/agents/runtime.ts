@@ -122,6 +122,8 @@ import { canvasWrites, computeStructuralCanvasRevision, TurnGuard } from './turn
 import { portraitChecks, summarizeNode } from './model-context.ts';
 import { buildTurnContext, TURN_GUIDANCE } from './turn-context.ts';
 import type { ProductionService } from '../production/service.ts';
+import { ProductionBackendError } from '../production/backend.ts';
+import type { ProductionStepRequest } from '../../shared/production.ts';
 import { buildDshHeadlessArgs, buildDshHeadlessInput, parseDshOutputLine } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
@@ -267,6 +269,7 @@ export interface SendAgentMessageInput {
   requestId?: string;
   receiptId?: string;
   stagePrompt?: string;
+  productionStep?: ProductionStepRequest;
   mcpUrl?: string;
   signal?: AbortSignal;
 }
@@ -4363,7 +4366,8 @@ ${choiceHint}
       if (manual) {
         if (error instanceof AgentImportError || error instanceof AgentSettingsConflict || error instanceof StaleAgentSelectionError
           || error instanceof SessionCanvasMismatchError
-          || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError) throw error;
+          || error instanceof CanvasRevisionConflictError || error instanceof AgentTurnNotSavedError
+          || error instanceof ProductionBackendError) throw error;
         throw new AgentTurnNotSavedError('Could not send the queued message.', { cause: error });
       }
       return { session, queued: true };
@@ -4408,7 +4412,11 @@ ${choiceHint}
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) throw new Error(`Agent session ${sessionId} not found`);
     await this.assertAndBindSessionCanvas(projectId, { ...session }, input.canvasId);
-    return this.checkedInput(session, input);
+    const checked = await this.checkedInput(session, input);
+    if (checked.productionStep && this.production) {
+      await this.production.validateStepRunTurn(projectId, sessionId, checked.productionStep);
+    }
+    return checked;
   }
 
   private async checkedInput(session: AgentSession, input: SendAgentMessageInput) {
@@ -4536,6 +4544,7 @@ ${choiceHint}
       ...(input.skillIds?.length ? { skillIds: input.skillIds } : {}),
       attachments: input.attachments,
       selectedNodeIds: input.selectedNodeIds,
+      ...(input.productionStep ? { productionStep: input.productionStep } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -4830,12 +4839,25 @@ ${choiceHint}
       .filter((message) => message.role === 'user' && message.id !== userMsg.id)
       .slice(-4)
       .map((message) => message.content);
-    const productionContext = !session.textOnly && this.production
-      ? await this.production.buildAgentContext(projectId, input.content, previousUserMessages).catch((error: unknown) => {
-        console.warn('[OpenTV] Failed to prepare production backend guidance:', error instanceof Error ? error.message : error);
-        return null;
-      })
-      : null;
+    let productionContext: Awaited<ReturnType<ProductionService['buildAgentContext']>> = null;
+    if (!session.textOnly && this.production) {
+      if (input.productionStep) {
+        // Forced staged turns are gated by persisted user approvals; failures
+        // must surface as the real API error instead of falling back to a
+        // generic Agent turn.
+        productionContext = await this.production.buildStagedAgentContext(
+          projectId, session.id, input.productionStep,
+        );
+      } else if (!(await this.production.hasActiveStageRun(projectId, session.id).catch((error: unknown) => {
+        console.warn('[OpenTV] Failed to check staged production state:', error instanceof Error ? error.message : error);
+        return false;
+      }))) {
+        productionContext = await this.production.buildAgentContext(projectId, input.content, previousUserMessages).catch((error: unknown) => {
+          console.warn('[OpenTV] Failed to prepare production backend guidance:', error instanceof Error ? error.message : error);
+          return null;
+        });
+      }
+    }
     const effectiveMode: AgentExecutionMode = productionContext?.executionMode
       ?? (mountedSkills.enforcePlanOnly ? 'plan' : session.mode);
     const playbooks = [mountedSkills.promptBlock, productionContext?.prompt].filter(Boolean).join('\n\n');

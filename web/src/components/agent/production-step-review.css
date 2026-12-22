@@ -1,0 +1,192 @@
+.otv-stage-review {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  max-height: 45%;
+  overflow: hidden;
+  margin: var(--od-space-8) var(--od-space-12) 0;
+  padding: var(--od-space-10) var(--od-space-12);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-md);
+  background: var(--otv-surface-1);
+  color: var(--otv-text-1);
+}
+
+.otv-stage-review-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--od-space-4) var(--od-space-8);
+  flex-shrink: 0;
+  font-size: var(--od-text-xs);
+}
+
+.otv-stage-review-title {
+  flex: 1;
+  font-weight: 650;
+  color: var(--otv-text-1);
+}
+
+.otv-stage-review-count {
+  color: var(--otv-description);
+  font-variant-numeric: tabular-nums;
+}
+
+.otv-stage-review-head-stage {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--otv-accent-text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-stage-review-cancel {
+  color: var(--otv-description);
+}
+
+.otv-stage-review-toggle {
+  color: var(--otv-description);
+}
+
+.otv-stage-review-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.otv-stage-review-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--od-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.otv-stage-review-stage {
+  overflow: hidden;
+  padding: var(--od-space-2) var(--od-space-6);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-sm);
+  color: var(--otv-description);
+  background: var(--otv-inset);
+  font-size: var(--od-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.otv-stage-review-stage[data-state='done'] {
+  border-color: var(--otv-success);
+  color: var(--otv-success);
+}
+
+.otv-stage-review-stage[data-state='accepted'] {
+  border-color: var(--otv-success);
+  color: var(--otv-success);
+}
+
+.otv-stage-review-stage[data-state='review'],
+.otv-stage-review-stage[data-state='current'] {
+  border-color: var(--otv-accent);
+  color: var(--otv-accent-text);
+  background: var(--otv-accent-soft);
+  font-weight: 600;
+}
+
+.otv-stage-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-xs);
+  line-height: 1.45;
+}
+
+.otv-stage-review-current {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  color: var(--otv-accent-text);
+  font-size: var(--od-text-sm);
+}
+
+.otv-stage-review-hint,
+.otv-stage-review-note {
+  color: var(--otv-description);
+}
+
+.otv-stage-review-note[data-state='done'] {
+  color: var(--otv-success);
+}
+
+.otv-stage-review-artifact {
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-inset);
+}
+
+.otv-stage-review-artifact summary {
+  cursor: pointer;
+  padding: var(--od-space-4) var(--od-space-6);
+  color: var(--otv-text-2);
+}
+
+.otv-stage-review-artifact pre {
+  max-height: 180px;
+  margin: 0;
+  padding: var(--od-space-6);
+  overflow: auto;
+  border-top: 1px solid var(--otv-border-subtle);
+  color: var(--otv-text-1);
+  font-size: var(--od-text-xs);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.otv-stage-review-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--od-space-4);
+  color: var(--otv-text-2);
+}
+
+.otv-stage-review-feedback textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  resize: vertical;
+  padding: var(--od-space-6) var(--od-space-8);
+  border: 1px solid var(--otv-border-subtle);
+  border-radius: var(--otv-radius-sm);
+  background: var(--otv-inset);
+  color: var(--otv-text-1);
+  font: inherit;
+}
+
+.otv-stage-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--od-space-6);
+}
+
+.otv-stage-review-error {
+  color: var(--otv-danger);
+}
+
+.otv-stage-review-progress-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--od-space-2) var(--od-space-8);
+  color: var(--otv-description);
+  font-size: var(--od-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 360px) {
+  .otv-stage-review-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

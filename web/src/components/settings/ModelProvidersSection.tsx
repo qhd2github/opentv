@@ -15,6 +15,7 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
+import { MODEL_DEFAULT_MODES, defaultModelForMode, type ModelDefaultMode } from '@shared/model-defaults';
 import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
@@ -23,6 +24,7 @@ import { useI18n } from '../../store/useI18n';
 import { planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
+import { modelGenerationModes } from './model-default-options';
 import { TextTargetLabel, useTextTarget } from '../agent/TextService';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
@@ -42,10 +44,13 @@ export function ModelProvidersSection() {
   const accountStatus = useAppStore((s) => s.accountStatus);
   const plan = useAppStore(planLabel);
   const defaults = useAppStore((s) => s.modelDefaults);
+  const userSettings = useAppStore((s) => s.userSettings);
   const saveProvider = useAppStore((s) => s.saveProvider);
   const deleteProvider = useAppStore((s) => s.deleteProvider);
   const testProvider = useAppStore((s) => s.testProvider);
   const refreshModels = useAppStore((s) => s.refreshModels);
+  const refreshProviders = useAppStore((s) => s.refreshProviders);
+  const refreshSettings = useAppStore((s) => s.refreshSettings);
   const setDefaultModel = useAppStore((s) => s.setDefaultModel);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -55,6 +60,9 @@ export function ModelProvidersSection() {
   const detailColumn = useRef<HTMLDivElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProviderConfig | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteModelTarget, setDeleteModelTarget] = useState<ModelDescriptor | null>(null);
+  const [deleteModelError, setDeleteModelError] = useState<string | null>(null);
+  const [deletingModel, setDeletingModel] = useState(false);
   const [savingDefault, setSavingDefault] = useState<string>();
   const [modelLimit, setModelLimit] = useState(MODEL_BATCH_SIZE);
   const [providerQuery, setProviderQuery] = useState('');
@@ -66,6 +74,7 @@ export function ModelProvidersSection() {
 
   // Model list filters
   const [modality, setModality] = useState<ModalityFilter>('all');
+  const [modelType, setModelType] = useState<'all' | ModelDefaultMode>('all');
   const [modelQuery, setModelQuery] = useState('');
   const [pending, setPending] = useState<'test' | 'sync'>();
   const requestId = useRef(0);
@@ -130,13 +139,14 @@ export function ModelProvidersSection() {
     resetFeedback();
     setRevealedId(undefined);
     setModality('all');
+    setModelType('all');
     setModelQuery('');
     if (detailColumn.current) detailColumn.current.scrollTop = 0;
   }, [activeId, creating]);
 
   useLayoutEffect(() => {
     setModelLimit(MODEL_BATCH_SIZE);
-  }, [activeId, modality, modelQuery, creating]);
+  }, [activeId, modality, modelType, modelQuery, creating]);
 
   const resetProviderFilters = () => {
     setProviderQuery('');
@@ -147,6 +157,7 @@ export function ModelProvidersSection() {
   const resetModelFilters = () => {
     setModelQuery('');
     setModality('all');
+    setModelType('all');
     modelSearch.current?.focus();
   };
 
@@ -166,11 +177,28 @@ export function ModelProvidersSection() {
     return counts;
   }, [providerModels]);
 
+  const generationTypes = useMemo<readonly ModelDefaultMode[]>(() =>
+    modality === 'image' || modality === 'video' || modality === 'audio'
+      ? MODEL_DEFAULT_MODES[modality] as readonly ModelDefaultMode[]
+      : [], [modality]);
+
+  const generationTypeCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: 0 };
+    if (generationTypes.length === 0) return counts;
+    for (const m of providerModels) {
+      if (m.modality !== modality) continue;
+      counts.all += 1;
+      for (const type of modelGenerationModes(m)) counts[type] = (counts[type] ?? 0) + 1;
+    }
+    return counts;
+  }, [generationTypes, modality, providerModels]);
+
   const visibleModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
     return providerModels
       .filter((m) => {
         if (modality !== 'all' && m.modality !== modality) return false;
+        if (modelType !== 'all' && !modelGenerationModes(m).includes(modelType)) return false;
         if (!q) return true;
         return (
           m.name.toLowerCase().includes(q) ||
@@ -179,7 +207,7 @@ export function ModelProvidersSection() {
         );
       })
       .sort((a, b) => Number(!isModelAvailable(a)) - Number(!isModelAvailable(b)));
-  }, [providerModels, modality, modelQuery]);
+  }, [providerModels, modality, modelType, modelQuery]);
 
   const activeProviderWarnings = useMemo(() => {
     if (!activeProvider || result?.preview) return [];
@@ -400,6 +428,24 @@ export function ModelProvidersSection() {
     }
   };
 
+  const handleDeleteSyncedWorkflow = async (model: ModelDescriptor) => {
+    if (!activeProvider || deletingModel) return;
+    setDeletingModel(true);
+    setDeleteModelError(null);
+    try {
+      const response = await api.deleteSyncedComfyWorkflow(activeProvider.id, model.id);
+      if (!response.ok) throw new Error(t.modelSettings.removeWorkflow.error);
+      setDeleteModelTarget(null);
+      resetFeedback();
+      await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]);
+      pushToast(t.modelSettings.removeWorkflow.removed(model.name), 'success');
+    } catch (err) {
+      setDeleteModelError(formatLocalApiError(err, isZh, t.modelSettings.removeWorkflow.error));
+    } finally {
+      setDeletingModel(false);
+    }
+  };
+
   const modalityTabs: Array<{ id: ModalityFilter; label: string }> = [
     { id: 'all', label: isZh ? '全部' : 'All' },
     { id: 'text', label: isZh ? '文本' : 'Text' },
@@ -411,7 +457,7 @@ export function ModelProvidersSection() {
   const signedOut = activeProvider?.kind === 'opendesign-account' && !accountStatus?.signedIn;
   const needsLogin = activeProviderWarnings.some(w => w.code === 'missing_runtime_key');
   const loadingModels = pending === 'sync' || (modelsStatus === 'loading' && !result);
-  const isFiltering = Boolean(modelQuery.trim() || modality !== 'all');
+  const isFiltering = Boolean(modelQuery.trim() || modality !== 'all' || modelType !== 'all');
   const emptyModels = () => {
     if (!activeProvider) return null;
     if (signedOut) return isZh ? '请先登录 OpenDesign，再同步模型。' : 'Sign in to OpenDesign to sync models.';
@@ -900,7 +946,10 @@ export function ModelProvidersSection() {
                   variant="pill"
                   size="sm"
                   value={modality}
-                  onValueChange={(value) => setModality(value as typeof modality)}
+                  onValueChange={(value) => {
+                    setModality(value as typeof modality);
+                    setModelType('all');
+                  }}
                   className="otv-od-tabs-scroll"
                 >
                   <TabsList aria-label={isZh ? '模型模态筛选' : 'Model modality filter'}>
@@ -922,6 +971,32 @@ export function ModelProvidersSection() {
                   testId="settings-model-search"
                 />
               </div>
+
+              {generationTypes.length > 0 && (
+                <div className="otv-sc-filter-bar otv-sc-filter-bar--type">
+                  <Tabs
+                    variant="pill"
+                    size="sm"
+                    value={modelType}
+                    onValueChange={(value) => setModelType(value as 'all' | ModelDefaultMode)}
+                    className="otv-od-tabs-scroll"
+                  >
+                    <TabsList aria-label={t.modelSettings.filter.label}>
+                      <TabsIndicator />
+                      <TabsTrigger value="all">
+                        <span>{t.modelSettings.filter.allTypes}</span>
+                        <span className="otv-sc-type-count">{generationTypeCounts.all ?? 0}</span>
+                      </TabsTrigger>
+                      {generationTypes.map((mode) => (
+                        <TabsTrigger key={mode} value={mode}>
+                          <span>{t.modelSettings.types[mode]}</span>
+                          <span className="otv-sc-type-count">{generationTypeCounts[mode] ?? 0}</span>
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
+                </div>
+              )}
 
               {activeProviderWarnings.length > 0 && (
                 <div
@@ -962,14 +1037,35 @@ export function ModelProvidersSection() {
                 <div className="otv-sc-model-list">
                   {visibleModels.slice(0, modelLimit).map((m) => {
                     const available = isModelAvailable(m);
-                    const isDefault = available && defaults[m.modality] === modelKey(m);
-                    const typeLabel = modalityTabs.find(tab => tab.id === m.modality)?.label ?? m.modality;
+                    const types = modelGenerationModes(m);
+                    const isTextModel = m.modality === 'text';
+                    const applicableMode = isTextModel
+                      ? undefined
+                      : modelType !== 'all'
+                        ? modelType as ModelDefaultMode
+                        : types.length === 1 ? types[0] : undefined;
+                    const typeLabel = isTextModel
+                      ? modalityTabs.find(tab => tab.id === m.modality)?.label ?? m.modality
+                      : applicableMode
+                        ? t.modelSettings.types[applicableMode]
+                        : types.length > 0
+                          ? types.map((type) => t.modelSettings.types[type]).join(' / ')
+                          : modalityTabs.find(tab => tab.id === m.modality)?.label ?? m.modality;
+                    const isDefault = available && (applicableMode && (m.modality === 'image' || m.modality === 'video' || m.modality === 'audio')
+                      ? defaultModelForMode(userSettings.defaultModels, m.modality, applicableMode) === m.id
+                      : isTextModel
+                        ? defaults[m.modality] === modelKey(m) || userSettings.defaultModels?.text === m.id
+                        : false);
+                    const canSetDefault = !result?.preview && (isTextModel || Boolean(applicableMode));
+                    const canRemove = !result?.preview && activeProvider?.kind === 'local-video' && m.id.startsWith('comfy-workflow:');
                     const meta = [
                       m.id,
                       m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel,
                       !available && m.disabledReason,
                     ].filter(Boolean).join(' · ');
-                    const defaultLabel = isZh ? `将 ${m.name} 设为默认${typeLabel}模型` : `Set ${m.name} as the default ${m.modality} model`;
+                    const defaultLabel = isTextModel
+                      ? isZh ? `将 ${m.name} 设为默认${typeLabel}模型` : `Set ${m.name} as the default ${m.modality} model`
+                      : t.modelSettings.setDefaultDescription(m.name, typeLabel);
                     const unavailableTitle =
                       m.disabledReason ||
                       (isZh ? '当前账号或套餐暂不可用' : 'Currently unavailable for this account or plan');
@@ -1001,7 +1097,7 @@ export function ModelProvidersSection() {
                               <RiCheckLine size={12} aria-hidden="true" />
                               {isZh ? '默认' : 'Default'}
                             </span>
-                          ) : (
+                          ) : canSetDefault ? (
                             <Button
                               type="button"
                               variant="secondary"
@@ -1016,9 +1112,8 @@ export function ModelProvidersSection() {
                               onClick={async () => {
                                 setSavingDefault(modelKey(m));
                                 try {
-                                  if (await setDefaultModel(m)) {
-                                    pushToast(isZh ? `已设 ${m.name} 为默认${typeLabel}模型`
-                                      : `Set ${m.name} as default ${m.modality} model`, 'success');
+                                  if (await setDefaultModel(m, isTextModel ? undefined : applicableMode)) {
+                                    pushToast(t.modelSettings.setDefaultSaved(m.name, typeLabel), 'success');
                                   }
                                 } finally {
                                   setSavingDefault(undefined);
@@ -1027,6 +1122,21 @@ export function ModelProvidersSection() {
                             >
                               {isZh ? '设为默认' : 'Set default'}
                             </Button>
+                          ) : null}
+                          {canRemove && (
+                            <IconButton
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              title={t.modelSettings.removeWorkflow.named(m.name)}
+                              aria-label={t.modelSettings.removeWorkflow.named(m.name)}
+                              disabled={deletingModel || savingDefault === modelKey(m)}
+                              icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
+                              onClick={() => {
+                                setDeleteModelError(null);
+                                setDeleteModelTarget(m);
+                              }}
+                            />
                           )}
                         </div>
                       </div>
@@ -1074,6 +1184,25 @@ export function ModelProvidersSection() {
           error={deleteError}
           onConfirm={() => void handleDeleteProvider(deleteTarget)}
           onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+      {deleteModelTarget && (
+        <ConfirmDialog
+          open
+          testId="delete-synced-workflow-dialog"
+          title={t.modelSettings.removeWorkflow.title}
+          description={t.modelSettings.removeWorkflow.description(deleteModelTarget.name)}
+          confirmLabel={t.modelSettings.removeWorkflow.confirm}
+          loadingLabel={t.modelSettings.removeWorkflow.removing}
+          cancelLabel={t.modelSettings.removeWorkflow.cancel}
+          closeLabel={t.app.close}
+          loading={deletingModel}
+          error={deleteModelError}
+          onConfirm={() => void handleDeleteSyncedWorkflow(deleteModelTarget)}
+          onCancel={() => {
+            setDeleteModelTarget(null);
+            setDeleteModelError(null);
+          }}
         />
       )}
     </div>

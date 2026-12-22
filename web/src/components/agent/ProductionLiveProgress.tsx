@@ -56,11 +56,14 @@ export function ProductionLiveProgress({
   }, [active]);
 
   if (!progress?.usesShuohao) return null;
+  const stageRun = progress.stageRun ?? null;
   const accepted = progress.stages.filter((stage) => stage.accepted).length;
-  const allAccepted = accepted === progress.stages.length && progress.stages.length > 0;
+  const allAccepted = stageRun
+    ? stageRun.status === 'complete'
+    : accepted === progress.stages.length && progress.stages.length > 0;
   if (!active && accepted === 0 && progress.canvas.total === 0) return null;
 
-  const currentStage = progress.stages.find((stage) => !stage.accepted)?.stage;
+  const currentStage = stageRun?.currentStage ?? progress.stages.find((stage) => !stage.accepted)?.stage;
   const stageText = allAccepted ? t.progress.buildingCanvas : currentStage ? t.stages[currentStage] : t.progress.waiting;
   const shortTool = (activity?.activeToolName ?? '')
     .replace(/^mcp__opentv__opentv_/, '')

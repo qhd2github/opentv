@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   PRODUCTION_STAGES,
+  PRODUCTION_STEP_STAGES,
   PRODUCTION_STAGE_PREREQUISITES,
   hasExplicitProductionCommand,
   isProductionBlueprintRequest,
@@ -22,6 +23,13 @@ import {
   type ProductionSelection,
   type ProductionSettingsRecord,
   type ProductionStage,
+  type ProductionStepAction,
+  type ProductionStepApproval,
+  type ProductionStepRequest,
+  type ProductionStepRunRecord,
+  type ProductionStepRunStageView,
+  type ProductionStepRunView,
+  type ProductionStepStage,
   type ProductionValidationRequest,
   type ProductionValidationResult,
 } from '../../shared/production.ts';
@@ -121,6 +129,7 @@ export class ProductionService {
   readonly settingsPath: string;
   readonly registry: ProductionRegistry;
   private readonly store: ProjectStore;
+  private readonly stepRunQueues = new Map<string, Promise<unknown>>();
 
   constructor(store: ProjectStore, options: ProductionServiceOptions) {
     this.store = store;
@@ -219,6 +228,433 @@ export class ProductionService {
       backendVersion: null,
       source: 'unassigned',
       available: false,
+    };
+  }
+
+  // Serialize read-modify-write transitions of the staged review run per project.
+  private withStepRunLock<T>(projectId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.stepRunQueues.get(projectId) ?? Promise.resolve();
+    const next = previous.catch(() => {
+      // fail-open: a failed earlier transition must not block later transitions for the same project.
+      return undefined;
+    }).then(run);
+    this.stepRunQueues.set(projectId, next);
+    void next.finally(() => {
+      if (this.stepRunQueues.get(projectId) === next) this.stepRunQueues.delete(projectId);
+    }).catch(() => {
+      // fail-open: removing the finished queue entry is best-effort cleanup.
+      return undefined;
+    });
+    return next;
+  }
+
+  getStepRunPath(projectRoot: string): string {
+    return path.join(projectRoot, 'production', 'step-run.json');
+  }
+
+  private normalizeStepRunRecord(raw: unknown, projectId: string): ProductionStepRunRecord {
+    const invalid = () => new ProductionBackendError(
+      'PRODUCTION_STAGE_RUN_INVALID',
+      'The saved staged production run is invalid.',
+      500,
+    );
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
+    const body = raw as Record<string, unknown>;
+    if (
+      body.schemaVersion !== 1 ||
+      typeof body.id !== 'string' || !body.id ||
+      typeof body.projectId !== 'string' || body.projectId !== projectId ||
+      typeof body.sessionId !== 'string' || !body.sessionId ||
+      (body.currentStage !== null && (
+        typeof body.currentStage !== 'string' ||
+        !PRODUCTION_STEP_STAGES.includes(body.currentStage as ProductionStepStage)
+      )) ||
+      !body.approvals || typeof body.approvals !== 'object' || Array.isArray(body.approvals) ||
+      typeof body.createdAt !== 'string' || !Number.isFinite(Date.parse(body.createdAt)) ||
+      typeof body.updatedAt !== 'string' || !Number.isFinite(Date.parse(body.updatedAt))
+    ) {
+      throw invalid();
+    }
+    const approvals: Partial<Record<ProductionStepStage, ProductionStepApproval>> = {};
+    for (const [stage, value] of Object.entries(body.approvals as Record<string, unknown>)) {
+      if (!PRODUCTION_STEP_STAGES.includes(stage as ProductionStepStage)) continue;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const record = value as Record<string, unknown>;
+      if (
+        typeof record.artifactId !== 'string' || !record.artifactId ||
+        typeof record.approvedAt !== 'string' || !Number.isFinite(Date.parse(record.approvedAt))
+      ) continue;
+      approvals[stage as ProductionStepStage] = {
+        artifactId: record.artifactId,
+        approvedAt: record.approvedAt,
+      };
+    }
+    return {
+      schemaVersion: 1,
+      id: body.id,
+      projectId: body.projectId,
+      sessionId: body.sessionId,
+      currentStage: body.currentStage as ProductionStepStage | null,
+      approvals,
+      createdAt: body.createdAt,
+      updatedAt: body.updatedAt,
+    };
+  }
+
+  private async readStepRunRecord(projectRoot: string, projectId: string): Promise<ProductionStepRunRecord | null> {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(this.getStepRunPath(projectRoot), 'utf8')) as unknown;
+    } catch (error) {
+      const failure = error as NodeJS.ErrnoException;
+      if (failure?.code === 'ENOENT') return null;
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_RUN_INVALID',
+        'Cannot read the saved staged production run.',
+        500,
+      );
+    }
+    return this.normalizeStepRunRecord(raw, projectId);
+  }
+
+  private async writeStepRunRecord(projectRoot: string, record: ProductionStepRunRecord): Promise<void> {
+    const file = this.getStepRunPath(projectRoot);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeJsonAtomic(file, record);
+  }
+
+  private normalizeStepRequest(request: ProductionStepRequest): {
+    action: ProductionStepAction;
+    stage: ProductionStepStage;
+  } {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+      throw new ProductionBackendError('PRODUCTION_STAGE_INVALID', 'Invalid staged production request.', 400);
+    }
+    const action = request.action;
+    if (action !== 'start' && action !== 'stage' && action !== 'revise') {
+      throw new ProductionBackendError('PRODUCTION_STAGE_INVALID', 'Invalid staged production action.', 400);
+    }
+    const rawStage = request.stage;
+    if (action === 'start') {
+      if (rawStage !== undefined && rawStage !== 'outline') {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_INVALID',
+          'A staged production run starts at the outline stage.',
+          400,
+        );
+      }
+      return { action, stage: 'outline' };
+    }
+    if (
+      typeof rawStage !== 'string' ||
+      !PRODUCTION_STEP_STAGES.includes(rawStage as ProductionStepStage)
+    ) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_INVALID',
+        'The staged production action requires one of the six shuohao text stages.',
+        400,
+      );
+    }
+    return { action, stage: rawStage as ProductionStepStage };
+  }
+
+  /** True while a staged run tied to this conversation still has stages to review. */
+  async hasActiveStageRun(projectId: string, sessionId: string): Promise<boolean> {
+    const project = await this.store.getProject(projectId);
+    const record = await this.readStepRunRecord(project.rootDir, projectId);
+    return Boolean(record && record.currentStage !== null && record.sessionId === sessionId);
+  }
+
+  /**
+   * Validate a forced staged turn before it is prepared. The start action only
+   * checks state here; the run is created when the turn actually begins.
+   */
+  async validateStepRunTurn(
+    projectId: string,
+    sessionId: string,
+    request: ProductionStepRequest,
+  ): Promise<{ action: ProductionStepAction; stage: ProductionStepStage }> {
+    const step = this.normalizeStepRequest(request);
+    const project = await this.store.getProject(projectId);
+    const record = await this.readStepRunRecord(project.rootDir, projectId);
+    if (step.action === 'start') {
+      if (record && record.currentStage !== null) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_RUN_ACTIVE',
+          'A staged production run is already in progress. Review or end it before starting a new one.',
+          409,
+        );
+      }
+      return step;
+    }
+    if (!record) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_RUN_REQUIRED',
+        'Start the staged shuohao run first.',
+        409,
+      );
+    }
+    if (record.currentStage === null) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_RUN_COMPLETE',
+        'This staged production run is already complete.',
+        409,
+      );
+    }
+    if (record.sessionId !== sessionId) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_RUN_SESSION',
+        'The staged production run belongs to another conversation.',
+        409,
+      );
+    }
+    if (record.currentStage !== step.stage) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_OUT_OF_ORDER',
+        `The current stage is ${record.currentStage}. Approve it before continuing to ${step.stage}.`,
+        409,
+      );
+    }
+    const latest = await this.latestAcceptedArtifact(project.rootDir, step.stage, 'shuohao');
+    const approved = Boolean(latest && record.approvals[step.stage]?.artifactId === latest.id);
+    if (step.action === 'stage' && latest && !approved) {
+      throw new ProductionBackendError(
+        'PRODUCTION_STAGE_REVIEW_REQUIRED',
+        `The ${step.stage} stage is awaiting user review. Approve it or request changes before continuing.`,
+        409,
+      );
+    }
+    if (step.action === 'revise') {
+      if (!latest) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_NOT_REVIEWABLE',
+          `The ${step.stage} stage has no validated artifact to revise yet.`,
+          409,
+        );
+      }
+      if (approved) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_REVIEW_REQUIRED',
+          `The ${step.stage} stage is already approved.`,
+          409,
+        );
+      }
+    }
+    return step;
+  }
+
+  /** Live review state for the forced stage-by-stage workflow. */
+  async getStepRunView(projectId: string): Promise<ProductionStepRunView | null> {
+    const project = await this.store.getProject(projectId);
+    const record = await this.readStepRunRecord(project.rootDir, projectId);
+    if (!record) return null;
+    const stages: ProductionStepRunStageView[] = [];
+    let currentAwaitingReview = false;
+    for (const stage of PRODUCTION_STEP_STAGES) {
+      const latest = await this.latestAcceptedArtifact(project.rootDir, stage, 'shuohao');
+      const approval = record.approvals[stage];
+      const approved = Boolean(latest && approval && approval.artifactId === latest.id);
+      if (stage === record.currentStage && latest && !approved) currentAwaitingReview = true;
+      stages.push({
+        stage,
+        accepted: Boolean(latest),
+        ...(latest ? { artifactId: latest.id, acceptedAt: latest.createdAt } : {}),
+        approved,
+        ...(approved && approval ? { approvedAt: approval.approvedAt } : {}),
+      });
+    }
+    return {
+      id: record.id,
+      projectId,
+      sessionId: record.sessionId,
+      status: record.currentStage === null ? 'complete' : currentAwaitingReview ? 'review' : 'running',
+      currentStage: record.currentStage,
+      stages,
+      startedAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  /**
+   * Record an explicit user approval of the current stage's latest validated
+   * artifact and advance the review pointer to the next stage.
+   */
+  async approveStepRun(
+    projectId: string,
+    input: { sessionId: string; stage: ProductionStage; artifactId?: string },
+  ): Promise<ProductionStepRunView | null> {
+    return this.withStepRunLock(projectId, async () => {
+      const project = await this.store.getProject(projectId);
+      const record = await this.readStepRunRecord(project.rootDir, projectId);
+      if (!record) {
+        throw new ProductionBackendError('PRODUCTION_STAGE_RUN_REQUIRED', 'Start the staged shuohao run first.', 409);
+      }
+      if (!PRODUCTION_STEP_STAGES.includes(input.stage as ProductionStepStage)) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_INVALID',
+          'Only the six shuohao text stages can be approved.',
+          400,
+        );
+      }
+      const stage = input.stage as ProductionStepStage;
+      if (record.currentStage === null) {
+        throw new ProductionBackendError('PRODUCTION_STAGE_RUN_COMPLETE', 'This staged production run is already complete.', 409);
+      }
+      if (record.sessionId !== input.sessionId) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_RUN_SESSION',
+          'The staged production run belongs to another conversation.',
+          409,
+        );
+      }
+      const latest = await this.latestAcceptedArtifact(project.rootDir, stage, 'shuohao');
+      if (latest && record.approvals[stage]?.artifactId === latest.id) {
+        return this.getStepRunView(projectId);
+      }
+      if (record.currentStage !== stage) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_OUT_OF_ORDER',
+          `The current stage is ${record.currentStage}. Approve it before ${stage}.`,
+          409,
+        );
+      }
+      if (!latest) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_NOT_ACCEPTED',
+          `The ${stage} stage has no validated artifact to approve yet.`,
+          409,
+        );
+      }
+      if (input.artifactId && input.artifactId !== latest.id) {
+        throw new ProductionBackendError(
+          'PRODUCTION_ARTIFACT_CHANGED',
+          'The stage artifact changed. Review the latest artifact before approving.',
+          409,
+        );
+      }
+      const now = new Date().toISOString();
+      const index = PRODUCTION_STEP_STAGES.indexOf(stage);
+      const nextStage = PRODUCTION_STEP_STAGES[index + 1] ?? null;
+      await this.writeStepRunRecord(project.rootDir, {
+        ...record,
+        approvals: { ...record.approvals, [stage]: { artifactId: latest.id, approvedAt: now } },
+        currentStage: nextStage,
+        updatedAt: now,
+      });
+      return this.getStepRunView(projectId);
+    });
+  }
+
+  /** End a staged run so the user can leave or restart it without approving the current stage. */
+  async cancelStepRun(projectId: string, sessionId: string): Promise<boolean> {
+    return this.withStepRunLock(projectId, async () => {
+      const project = await this.store.getProject(projectId);
+      const record = await this.readStepRunRecord(project.rootDir, projectId);
+      if (!record) return false;
+      if (record.sessionId !== sessionId) {
+        throw new ProductionBackendError(
+          'PRODUCTION_STAGE_RUN_SESSION',
+          'The staged production run belongs to another conversation.',
+          409,
+        );
+      }
+      await rm(this.getStepRunPath(project.rootDir), { force: true });
+      return true;
+    });
+  }
+
+  async getLatestStageArtifact(projectId: string, stage: ProductionStage): Promise<ProductionArtifactRecord | null> {
+    const project = await this.store.getProject(projectId);
+    return this.latestAcceptedArtifact(project.rootDir, stage, 'shuohao');
+  }
+
+  /**
+   * Force one shuohao stage turn for the staged review workflow. The stage is
+   * chosen by the persisted run state, never by message-text heuristics.
+   */
+  async buildStagedAgentContext(
+    projectId: string,
+    sessionId: string,
+    request: ProductionStepRequest,
+  ): Promise<ProductionAgentContext> {
+    const step = this.normalizeStepRequest(request);
+    let record: ProductionStepRunRecord;
+    if (step.action === 'start') {
+      record = await this.withStepRunLock(projectId, async () => {
+        const project = await this.store.getProject(projectId);
+        const existing = await this.readStepRunRecord(project.rootDir, projectId);
+        if (existing && existing.currentStage !== null) {
+          throw new ProductionBackendError(
+            'PRODUCTION_STAGE_RUN_ACTIVE',
+            'A staged production run is already in progress. Review or end it before starting a new one.',
+            409,
+          );
+        }
+        const now = new Date().toISOString();
+        const next: ProductionStepRunRecord = {
+          schemaVersion: 1,
+          id: `step-${randomUUID()}`,
+          projectId,
+          sessionId,
+          currentStage: 'outline',
+          approvals: {},
+          createdAt: now,
+          updatedAt: now,
+        };
+        await this.writeStepRunRecord(project.rootDir, next);
+        return next;
+      });
+    } else {
+      await this.validateStepRunTurn(projectId, sessionId, request);
+      const project = await this.store.getProject(projectId);
+      const existing = await this.readStepRunRecord(project.rootDir, projectId);
+      if (!existing) {
+        throw new ProductionBackendError('PRODUCTION_STAGE_RUN_REQUIRED', 'Start the staged shuohao run first.', 409);
+      }
+      record = existing;
+    }
+    const project = await this.store.getProject(projectId);
+    const backend = this.registry.get('shuohao');
+    if (!backend?.info.available || !backend.buildAgentPrompt) {
+      throw new ProductionBackendError(
+        'PRODUCTION_BACKEND_UNAVAILABLE',
+        backend?.info.availabilityReason ?? 'shuohao is unavailable.',
+        409,
+      );
+    }
+    const acceptedArtifacts: Array<{ stage: ProductionStage; artifactId: string; path: string }> = [];
+    for (const stage of PRODUCTION_STEP_STAGES) {
+      if (stage === step.stage) continue;
+      const approval = record.approvals[stage];
+      if (!approval) continue;
+      const latest = await this.latestAcceptedArtifact(project.rootDir, stage, 'shuohao');
+      if (!latest || latest.id !== approval.artifactId) continue;
+      acceptedArtifacts.push({
+        stage,
+        artifactId: latest.id,
+        path: path.join(project.rootDir, 'production', 'artifacts', stage, `${latest.id}.json`).replaceAll('\\', '/'),
+      });
+    }
+    const index = PRODUCTION_STEP_STAGES.indexOf(step.stage);
+    const basePrompt = await backend.buildAgentPrompt({
+      stages: [step.stage],
+      acceptedArtifacts,
+      blueprint: false,
+    });
+    const reviewGate = [
+      `<production_review_gate stage="${step.stage}" index="${index + 1}" total="${PRODUCTION_STEP_STAGES.length}">`,
+      `STAGED REVIEW MODE: execute ONLY the ${step.stage} stage and its validation in this turn.`,
+      'After opentv_production_validate_artifact returns ok:true with an artifactId, stop immediately and report the artifactId with a brief review summary.',
+      'Do not start any later stage, do not build later-stage canvas nodes, do not call run_node/run_workflow or any media generation, and do not try to skip the user review.',
+      'If the user requested changes to this stage, update only this stage, validate it again, and stop for review again.',
+      'The user must approve this stage in OpenTV before the next stage is sent.',
+      '</production_review_gate>',
+    ].join('\n');
+    return {
+      backendIds: [backend.info.id],
+      stages: [step.stage],
+      prompt: `${basePrompt}\n\n${reviewGate}`,
+      executionMode: 'canvas-only',
     };
   }
 
@@ -542,6 +978,12 @@ export class ProductionService {
         console.warn('[OpenTV] Failed to read canvas progress:', error instanceof Error ? error.message : error);
       }
     }
-    return { projectId, usesShuohao, stages, canvas, updatedAt: new Date().toISOString() };
+    let stageRun: ProductionStepRunView | null = null;
+    try {
+      stageRun = await this.getStepRunView(projectId);
+    } catch (error) {
+      console.warn('[OpenTV] Failed to read staged production progress:', error instanceof Error ? error.message : error);
+    }
+    return { projectId, usesShuohao, stages, canvas, stageRun, updatedAt: new Date().toISOString() };
   }
 }

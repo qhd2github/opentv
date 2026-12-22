@@ -131,6 +131,7 @@ import {
   resolveNodeModeSwitchPatch,
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
+import { modeScopedLegacyDefaults } from './modeDefaultModels';
 import { useI18n } from '@/store/useI18n';
 import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { queueCopy } from '@/i18n/video-orders';
@@ -1259,10 +1260,19 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     node.type === 'video' && isStrictVideoTaskMode(activeVideoMode)
       ? activeVideoMode
       : undefined;
+  const activeGenerationMode = node.type === 'video'
+    ? activeVideoMode
+    : node.type === 'image'
+      ? normalizeImageMode(node.data.mode, node.data.model)
+      : node.type === 'audio'
+        ? normalizeAudioMode(node.data.mode, node.data.audioTrackKind, node.data.model)
+        : undefined;
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     const list = (modelTab === 'text' ? textModels : models).filter((m) => {
       if (m.modality !== modelTab) return false;
+      if (activeGenerationMode && modelTab !== 'text' && modelTab === node.type
+        && !modelSupportsMode(m, modelTab, activeGenerationMode)) return false;
       if (strictVideoMode && m.modality === 'video' && !modelSupportsMode(m, 'video', strictVideoMode)) return false;
       if (!q) return true;
       return (
@@ -1281,7 +1291,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       }
       return 0;
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, strictVideoMode]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, strictVideoMode,
+    activeGenerationMode, node.type]);
   const { compatibleModels, incompatibleModels } = useMemo(() => {
     if (node.type !== 'video' || modelTab !== 'video' || !activeVideoMode || strictVideoMode) {
       return {
@@ -1372,6 +1383,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       node.type === 'image' || node.type === 'video' || node.type === 'audio'
         ? findCurrentModelForNode(node.type, node.data, models)
         : undefined;
+    const modeDefaults = useAppStore.getState().userSettings.defaultModels;
     const patch = resolveNodeModeSwitchPatch({
       nodeType: node.type,
       nodeData: node.data,
@@ -1379,7 +1391,9 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       models,
       providers,
       accountStatus,
-      defaultModels: useAppStore.getState().userSettings.defaultModels,
+      defaultModels: node.type === 'image' || node.type === 'video' || node.type === 'audio'
+        ? modeScopedLegacyDefaults(modeDefaults, node.type, modeId, node.data.audioTrackKind)
+        : modeDefaults,
     });
     updateNode(node.id, patch);
     const autoSwitchToast = buildModeSwitchAutoModelToast({

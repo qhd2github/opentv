@@ -62,6 +62,12 @@ import type {
   LocalAgentInfo,
   MentionItem,
 } from '@shared/types';
+import type {
+  ProductionStepRequest,
+  ProductionStepRunView,
+  ProductionStepStage,
+} from '@shared/production';
+import { formatLocalApiError } from '@shared/provider-errors';
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
@@ -97,6 +103,7 @@ import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
 import { ProductionLiveProgress } from './ProductionLiveProgress';
+import { ProductionStepReview } from './ProductionStepReview';
 import agentPanelCss from './agent-panel.css?inline';
 import slashSkillsCss from '../home/slash-skills.css?inline';
 
@@ -213,6 +220,13 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const [updating, setUpdating] = useState(false);
   const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
   const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
+  const [stageRunActive, setStageRunActive] = useState(false);
+  const [productionPanelsCollapsed, setProductionPanelsCollapsed] = useState(false);
+  const [productionReviewVisible, setProductionReviewVisible] = useState(false);
+  useEffect(() => {
+    setProductionPanelsCollapsed(false);
+    setProductionReviewVisible(false);
+  }, [activeProjectId, activeCanvasId, activeSession?.id]);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const [explicitSelection, setSelection] = useState<{ key: string; values: AgentExplicitSettings }>();
@@ -968,6 +982,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         clearInput?: boolean;
         retry?: AgentSession['messages'][number];
         choiceCardResponse?: AgentChoiceCardResponse;
+        productionStep?: ProductionStepRequest;
       },
     ): Promise<boolean> => {
       const ctx = latestCtxRef.current;
@@ -1076,6 +1091,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             selectedNodeIds: ctx.selectedNodeIds,
             explicitSettings,
             choiceCardResponse: finalChoiceResponse,
+            ...(extra?.productionStep ? { productionStep: extra.productionStep } : {}),
             canvasId: ctx.activeCanvasId,
           },
           { implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
@@ -1089,6 +1105,108 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     },
     [startAgentTurn, scheduleScrollToBottom, setTask],
   );
+
+  const stageRunCopy = t.production.stageRun;
+  const stageLabel = useCallback(
+    (stage: ProductionStepStage) => t.production.stages[stage] ?? stage,
+    [t],
+  );
+  const withStage = useCallback(
+    (template: string, stage: ProductionStepStage) => template.replaceAll('{stage}', stageLabel(stage)),
+    [stageLabel],
+  );
+  const trackStageAction = useCallback((action: string) => {
+    const ctx = latestCtxRef.current;
+    trackUiClick('agent_panel', 'shuohao_stage_action', {
+      option_value: action,
+      ...(ctx.activeProjectId ? { work_id: ctx.activeProjectId } : {}),
+      ...(ctx.activeSession?.id ? { chat_id: ctx.activeSession.id } : {}),
+    });
+  }, []);
+  const handleStageRunActiveChange = useCallback((active: boolean) => {
+    setStageRunActive(active);
+    if (!active) setProductionPanelsCollapsed(false);
+  }, []);
+  const handleToggleProductionPanels = useCallback(() => {
+    setProductionPanelsCollapsed((value) => !value);
+  }, []);
+  const handleProductionReviewVisibility = useCallback((visible: boolean) => {
+    setProductionReviewVisible(visible);
+  }, []);
+
+  const handleShuohaoStageStart = useCallback(() => {
+    const content = input.trim() || stageRunCopy.defaultStartPrompt;
+    trackStageAction('start');
+    void handleSendText(content, { productionStep: { action: 'start' } });
+  }, [handleSendText, input, stageRunCopy.defaultStartPrompt, trackStageAction]);
+
+  const handleStageApprove = useCallback(async (run: ProductionStepRunView, stage: ProductionStepStage) => {
+    const ctx = latestCtxRef.current;
+    if (!ctx.activeProjectId || !ctx.activeSession) return;
+    trackStageAction('approve');
+    const artifactId = run.stages.find((item) => item.stage === stage)?.artifactId;
+    let result: Awaited<ReturnType<typeof api.approveProductionStage>>;
+    try {
+      result = await api.approveProductionStage(ctx.activeProjectId, {
+        sessionId: ctx.activeSession.id,
+        stage,
+        ...(artifactId ? { artifactId } : {}),
+      });
+    } catch (error) {
+      pushToast(formatLocalApiError(error, ctx.isZh, stageRunCopy.actionFailed), 'error');
+      throw error;
+    }
+    const next = result.run?.currentStage;
+    pushToast(
+      next ? withStage(stageRunCopy.approvedToast, stage) : stageRunCopy.completeToast,
+      'success',
+    );
+    if (!next) return;
+    const accepted = await handleSendText(withStage(stageRunCopy.nextStagePrompt, next), {
+      productionStep: { action: 'stage', stage: next },
+      clearInput: false,
+    });
+    if (!accepted) throw new Error(stageRunCopy.actionFailed);
+  }, [handleSendText, pushToast, stageRunCopy, trackStageAction, withStage]);
+
+  const handleStageRevise = useCallback(async (
+    _run: ProductionStepRunView,
+    stage: ProductionStepStage,
+    feedback: string,
+  ) => {
+    trackStageAction('revise');
+    const accepted = await handleSendText(feedback.trim() || stageRunCopy.feedbackDefault, {
+      productionStep: { action: 'revise', stage },
+      clearInput: false,
+    });
+    if (!accepted) throw new Error(stageRunCopy.actionFailed);
+  }, [handleSendText, stageRunCopy, trackStageAction]);
+
+  const handleStageRetry = useCallback(async (
+    _run: ProductionStepRunView,
+    stage: ProductionStepStage,
+    feedback: string,
+  ) => {
+    trackStageAction('retry');
+    const accepted = await handleSendText(feedback.trim() || stageRunCopy.feedbackDefault, {
+      productionStep: { action: 'stage', stage },
+      clearInput: false,
+    });
+    if (!accepted) throw new Error(stageRunCopy.actionFailed);
+  }, [handleSendText, stageRunCopy, trackStageAction]);
+
+  const handleStageCancel = useCallback(async (_run: ProductionStepRunView) => {
+    const ctx = latestCtxRef.current;
+    if (!ctx.activeProjectId || !ctx.activeSession) return;
+    trackStageAction('cancel');
+    try {
+      await api.cancelProductionStageRun(ctx.activeProjectId, ctx.activeSession.id);
+      pushToast(stageRunCopy.stopped, 'info');
+    } catch (error) {
+      pushToast(formatLocalApiError(error, ctx.isZh, stageRunCopy.cancelFailed), 'error');
+      throw error;
+    }
+  }, [pushToast, stageRunCopy, trackStageAction]);
 
   const handleCopyText = useCallback(
     (text: string) => {
@@ -1536,13 +1654,30 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         )}
       </div>
 
-      {activeSession && (isRunning || activeSession.state === 'waiting' || activeSession.messages.length > 0) && (
+      {activeSession && !productionReviewVisible && (isRunning || activeSession.state === 'waiting' || activeSession.messages.length > 0) && (
         <ProductionLiveProgress
           projectId={activeProjectId}
           sessionId={activeSession.id}
           active={isRunning || activeSession.state === 'waiting'}
           activity={activeSession.turnActivity}
           sessionCreatedAt={activeSession.createdAt}
+        />
+      )}
+      {activeProjectId && activeCanvasId && activeSession && (
+        <ProductionStepReview
+          projectId={activeProjectId}
+          sessionId={activeSession.id}
+          isRunning={isRunning}
+          sending={sending}
+          sessionUpdatedAt={activeSession.updatedAt}
+          collapsed={productionPanelsCollapsed}
+          onToggleCollapsed={handleToggleProductionPanels}
+          onVisibilityChange={handleProductionReviewVisibility}
+          onRunActiveChange={handleStageRunActiveChange}
+          onApprove={handleStageApprove}
+          onRevise={handleStageRevise}
+          onRetry={handleStageRetry}
+          onCancel={handleStageCancel}
         />
       )}
 
@@ -1642,6 +1777,30 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             ? () => setActiveSession(activeProjectId, activeSession.returnSessionId!, activeCanvasId) : undefined} />
       ) : (
       <div ref={composerRef} className="otv-agent-composer">
+        <div className="otv-shuohao-step-bar" data-testid="shuohao-stage-bar">
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            data-testid="shuohao-stage-start-btn"
+            icon={isRunning ? <RiLoader4Line size={13} className="otv-spin" aria-hidden="true" /> : <RiFlowChart size={13} aria-hidden="true" />}
+            disabled={
+              hasPendingApproval ||
+              sending ||
+              updating ||
+              uploadingFiles ||
+              isRunning ||
+              !currentModelId ||
+              !canvas ||
+              stageRunActive
+            }
+            title={stageRunCopy.buttonHint}
+            onClick={handleShuohaoStageStart}
+          >
+            <span>{stageRunCopy.button}</span>
+          </Button>
+          <span className="otv-shuohao-step-hint">{stageRunCopy.buttonHint}</span>
+        </div>
         {canvas && (
           <CanvasContinuation
             key={taskKey}

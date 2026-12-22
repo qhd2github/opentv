@@ -53,6 +53,8 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 
 高级用法：显式命令 `/novel-outline`、`/novel-characters`、`/novel-art`、`/novel-script`、`/novel-staging`、`/novel-storyboard` 才按单阶段/指定阶段运行，并自动补齐缺失前置阶段；该路径不启用全量画布蓝图协议，仍可使用单阶段审校。
 
+**强制分步审核流程**：Agent 输入区的「shuohao 分步制作」按钮不依赖自然语言意图识别，直接强制启动 shuohao 的 `outline` 阶段，并固定使用 `canvas-only`。每个回合只挂载当前阶段的 Skill；校验通过后 Agent 必须停下等待审核。用户在审核面板中查看产物并点击「审核通过」后，服务端才记录该 artifact 的审批并发送下一阶段；「退回修改」只重跑当前阶段。分步流程进行期间，普通消息不会自动挂载 shuohao 流程来绕过审核；「结束分步流程」会清除当前运行进度。审批记录与当前阶段保存在项目内，刷新页面后仍可继续审核。
+
 ## 存储
 
 | 内容 | 位置 |
@@ -61,6 +63,7 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 | 项目设置 | `<project>/production/settings.json` |
 | 已采纳产物 | `<project>/production/artifacts/<stage>/<artifact-id>.json` |
 | 每次校验运行 | `<project>/production/runs/<run-id>.json` |
+| 分步审核运行 | `<project>/production/step-run.json` |
 
 未通过校验的运行也会保存 run 记录，但不会生成 artifact。
 
@@ -70,6 +73,9 @@ OpenTV 把"从小说到分镜"的前期制作建模为**阶段 + 适配器**，�
 - `PUT /api/production/settings/global` — 保存全局选择。
 - `PUT /api/production/projects/:id/settings` — 保存项目选择。
 - `POST /api/production/projects/:id/stages/:stage/validate` — 用当前生效适配器校验并（通过时）存证一个 artifact。
+- `POST /api/production/projects/:id/stage-run/approve` — 记录当前阶段最新 artifact 的用户审核通过结果并推进到下一阶段。
+- `DELETE /api/production/projects/:id/stage-run?sessionId=<id>` — 结束当前会话的分步审核流程。
+- `GET /api/production/projects/:id/stages/:stage/artifact` — 读取当前阶段最新已校验 artifact 供审核面板展示。
 - MCP `opentv_production_validate_artifact` — Studio 内嵌 Agent 和外部 MCP Agent 共用的校验入口；服务端始终以项目当前生效后端为准。
 
 选择请求体：
