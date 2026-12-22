@@ -1,0 +1,151 @@
+name: Publish fork Windows build
+run-name: Publish fork Windows build · ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New release tag (for example v0.1.3)
+        type: string
+        required: true
+      run_id:
+        description: Successful Desktop candidates run to take the installer from
+        type: string
+        required: true
+      title:
+        description: Release title
+        type: string
+        required: true
+      notes:
+        description: Release notes (Markdown). Build metadata and SHA-256 are appended.
+        type: string
+        required: false
+      artifact:
+        description: Package artifact name from that run
+        default: test-desktop-windows-2025-x64
+        type: string
+        required: true
+      prerelease:
+        description: Mark the GitHub release as a prerelease
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: fork-windows-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.run_id }}
+      TITLE: ${{ inputs.title }}
+      RELEASE_NOTES: ${{ inputs.notes }}
+      ARTIFACT_NAME: ${{ inputs.artifact }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - name: Validate inputs and source run
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid release tag"; exit 1; }
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Invalid artifact name"; exit 1; }
+          [[ -n "$TITLE" ]] || { echo "::error::Release title is required"; exit 1; }
+
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .repository.full_name == $repo and
+            .path == ".github/workflows/desktop-candidate.yml" and
+            .event == "workflow_dispatch" and
+            .head_branch == "main"
+          ' <<<"$run" >/dev/null || { echo "::error::Run is not a successful Desktop candidates run from main"; exit 1; }
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100")
+          jq -e '[.jobs[] | select(.name | startswith("package (")) | select(.conclusion == "success")] | length > 0' \
+            <<<"$jobs" >/dev/null || { echo "::error::Run has no successful package job"; exit 1; }
+
+          source_sha=$(jq -r '.head_sha' <<<"$run")
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source SHA"; exit 1; }
+          compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$source_sha...main")
+          jq -e --arg sha "$source_sha" '
+            .merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")
+          ' <<<"$compare" >/dev/null || { echo "::error::Source commit is not on main"; exit 1; }
+          echo "SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
+
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists"
+            exit 1
+          fi
+
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100")
+          artifact=$(jq -c --arg name "$ARTIFACT_NAME" \
+            '[.artifacts[] | select(.name == $name and (.expired | not))][0] // empty' <<<"$artifacts")
+          [[ -n "$artifact" ]] || { echo "::error::No active artifact named $ARTIFACT_NAME in run $RUN_ID"; exit 1; }
+          artifact_id=$(jq -r '.id' <<<"$artifact")
+          digest=$(jq -r '.digest' <<<"$artifact")
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid artifact id"; exit 1; }
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Artifact has no SHA-256 digest"; exit 1; }
+          echo "ARTIFACT_ID=$artifact_id" >> "$GITHUB_ENV"
+          echo "ARTIFACT_DIGEST=$digest" >> "$GITHUB_ENV"
+
+      - name: Download and verify the installer artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact staged assets
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact/package.zip
+          echo "${ARTIFACT_DIGEST#sha256:}  artifact/package.zip" | sha256sum --check --strict
+          unzip -q artifact/package.zip -d staged
+
+          channel_file=$(find staged -type f -name candidate-update-channel.txt | head -n 1)
+          env_file=$(find staged -type f -name candidate-api-env.txt | head -n 1)
+          [[ -n "$channel_file" && "$(tr -d '\r\n' < "$channel_file")" == "none" ]] || {
+            echo "::error::Expected the no-update-channel artifact"; exit 1;
+          }
+          [[ -n "$env_file" && "$(tr -d '\r\n' < "$env_file")" == "prod" ]] || {
+            echo "::error::Expected a prod API artifact"; exit 1;
+          }
+
+          mapfile -t installers < <(find staged -type f -name 'OpenTV-*-setup.exe' | sort)
+          [[ ${#installers[@]} -eq 1 ]] || { echo "::error::Expected exactly one Windows installer in the artifact"; exit 1; }
+          installer_name=$(basename "${installers[0]}")
+          cp "${installers[0]}" "assets/$installer_name"
+          (cd assets && sha256sum "$installer_name" > SHA256SUMS.txt)
+
+          {
+            printf '%s\n\n' "$RELEASE_NOTES"
+            printf -- '---\n\n'
+            printf -- '- Source commit: `%s`\n' "$SOURCE_SHA"
+            printf -- '- Packaging run: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_ID"
+            printf -- '- Artifact SHA-256: `%s`\n' "$(cut -d' ' -f1 assets/SHA256SUMS.txt)"
+          } > release-notes.md
+          cat assets/SHA256SUMS.txt
+
+      - name: Create the GitHub release
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            "$TAG"
+            assets/OpenTV-*-setup.exe
+            assets/SHA256SUMS.txt
+            --repo "$GITHUB_REPOSITORY"
+            --target "$SOURCE_SHA"
+            --title "$TITLE"
+            --notes-file release-notes.md
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then args+=(--prerelease); fi
+          gh release create "${args[@]}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json url,tagName,targetCommitish,isDraft,isPrerelease,assets
