@@ -47,6 +47,9 @@ export function nativeModelSummary(m: ModelDescriptor) {
     ...(m.modality === 'video' || m.modality === 'image' ? {
       supportedModes: m.supportedModes,
       maxInputImages: m.capabilities?.maxInputImages,
+      maxInputVideos: m.capabilities?.maxInputVideos,
+      maxInputAudios: m.capabilities?.maxInputAudios,
+      maxTotalReferenceMedia: m.capabilities?.maxTotalReferenceMedia,
       supportsReferenceImages: m.supportsReferenceImages,
     } : {}),
     ...(m.modality === 'video' ? {

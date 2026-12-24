@@ -15,7 +15,7 @@ import {
 import { generateLocalWorkflowMedia } from '../server/providers/local-video.ts';
 import { modelMatchesMediaMode, selectMediaModel } from '../shared/model-capabilities.ts';
 import { canUseBuiltInVoice } from '../shared/speech-selection.ts';
-import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import type { ModelDescriptor, ProviderConfig, SyncedComfyWorkflow } from '../shared/types.ts';
 
 const MODEL_ID = 'comfy-workflow:N声音类/N06-Qwen3TTS音频创造';
 const WORKFLOW_PATH = 'N声音类/N06-Qwen3TTS音频创造.json';
@@ -153,6 +153,359 @@ describe('Remote ComfyUI workflows as models', () => {
     const tolerated = convertUiWorkflowToApi(trailingUiValue, OBJECT_INFO);
     assert.ok(tolerated);
     assert.equal(tolerated.workflow['25'].inputs.prompt, 'sample');
+  });
+
+  it('resolves rgthree Set/Get and Reroute nodes to the real upstream links', () => {
+    // Workflows such as U22-MiniMaxH3-多参考生视频-优化版 share models, latents
+    // and prompt fields through these frontend-only helpers. /object_info has
+    // no entry for them, so the API graph must inline their values.
+    const virtualInfo = {
+      FakeModelLoader: { input: { required: { name: ['STRING', {}] } }, output: ['MODEL'] },
+      FakePromptText: { input: { required: { text: ['STRING', {}] } }, output: ['STRING'] },
+      FakeVideoSampler: {
+        input: { required: { prompt: ['STRING', {}], model: ['MODEL', {}] } },
+        output: ['LATENT'],
+      },
+      SaveVideo: { input: { required: { video: ['LATENT', {}] } }, output: [] },
+    };
+    const ui = {
+      nodes: [
+        {
+          id: 1, type: 'FakeModelLoader', mode: 0,
+          inputs: [{ name: 'name', type: 'STRING', link: null, widget: { name: 'name' } }],
+          widgets_values: ['model-a'],
+        },
+        {
+          id: 2, type: 'SetNode', mode: 0, title: 'Set_模型',
+          inputs: [{ name: 'MODEL', type: 'MODEL', link: 11 }],
+          widgets_values: ['模型'],
+        },
+        {
+          id: 3, type: 'GetNode', mode: 0, title: 'Get_模型',
+          inputs: [], widgets_values: ['模型'], outputs: [{ name: 'MODEL', type: 'MODEL' }],
+        },
+        {
+          id: 4, type: 'FakePromptText', mode: 0,
+          inputs: [{ name: 'text', type: 'STRING', link: null, widget: { name: 'text' } }],
+          widgets_values: ['placeholder'],
+        },
+        {
+          id: 5, type: 'Reroute', mode: 0,
+          inputs: [{ name: '', type: 'STRING', link: 13 }],
+          outputs: [{ name: '', type: 'STRING', links: [14] }],
+        },
+        {
+          id: 6, type: 'FakeVideoSampler', mode: 0,
+          inputs: [
+            { name: 'prompt', type: 'STRING', link: 14 },
+            { name: 'model', type: 'MODEL', link: 12 },
+          ],
+          widgets_values: [],
+        },
+        { id: 7, type: 'SaveVideo', mode: 0, inputs: [{ name: 'video', type: 'LATENT', link: 15 }], widgets_values: [] },
+      ],
+      links: [
+        [11, 1, 0, 2, 0, 'MODEL'],
+        [12, 3, 0, 6, 1, 'MODEL'],
+        [13, 4, 0, 5, 0, 'STRING'],
+        [14, 5, 0, 6, 0, 'STRING'],
+        [15, 6, 0, 7, 0, 'LATENT'],
+      ],
+    };
+    const converted = convertUiWorkflowToApi(ui, virtualInfo);
+    assert.ok(converted, 'frontend-only wiring helpers must not reject the workflow');
+    assert.equal(converted.promptNodeId, '4');
+    assert.equal(converted.promptInput, 'text');
+    assert.equal(converted.workflow['4'].inputs.text, '{{PROMPT}}');
+    assert.deepEqual(converted.workflow['6'].inputs.prompt, ['4', 0]);
+    assert.deepEqual(converted.workflow['6'].inputs.model, ['1', 0]);
+    assert.equal(converted.workflow['1'].inputs.name, 'model-a');
+    assert.equal(converted.workflow['2'], undefined);
+    assert.equal(converted.workflow['3'], undefined);
+    assert.equal(converted.workflow['5'], undefined);
+  });
+
+  it('exposes every reference image, video and audio slot in a video picker workflow', () => {
+    const widgetFields = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, index) => [`${prefix}_${index}`, ['STRING', {}]] as const);
+    const pickerInfo = {
+      ZealmanH3PickReferenceMedia: {
+        input: {
+          required: {
+            fps: ['STRING', {}],
+            prompt: ['STRING', {}],
+            seconds: ['INT', {}],
+            ...Object.fromEntries(widgetFields('ref_image', 9)),
+            ...Object.fromEntries(widgetFields('ref_video', 3)),
+            ...Object.fromEntries(widgetFields('ref_audio', 3)),
+          },
+        },
+        output: ['STRING', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE', 'IMAGE'],
+      },
+      MiniMaxH3ReferenceToVideo: {
+        input: {
+          required: {
+            prompt: ['STRING', { forceInput: true }],
+            image: ['IMAGE', {}],
+            noise: ['NOISE', {}],
+          },
+        },
+        output: ['LATENT'],
+      },
+      FakeNoise: { input: { required: { noise_seed: ['INT', {}] } }, output: ['NOISE'] },
+      SaveVideo: { input: { required: { video: ['LATENT', {}] } }, output: [] },
+    };
+    const refSlot = (name: string) => ({ name, type: 'STRING', link: null, widget: { name } });
+    const ui = {
+      nodes: [
+        {
+          id: 1, type: 'ZealmanH3PickReferenceMedia', mode: 0,
+          inputs: [
+            refSlot('fps'),
+            refSlot('prompt'),
+            refSlot('seconds'),
+            ...Array.from({ length: 9 }, (_, index) => refSlot(`ref_image_${index}`)),
+            ...Array.from({ length: 3 }, (_, index) => refSlot(`ref_video_${index}`)),
+            ...Array.from({ length: 3 }, (_, index) => refSlot(`ref_audio_${index}`)),
+          ],
+          widgets_values: [
+            '24', 'sample prompt', 10,
+            'one.png', 'two.png', '', '', '', '', '', '', '',
+            'sample.mp4', '', '',
+            'voice.wav', '', '',
+          ],
+          outputs: [
+            { name: 'prompt', type: 'STRING' },
+            ...Array.from({ length: 9 }, () => ({ name: 'image', type: 'IMAGE' })),
+            ...Array.from({ length: 3 }, () => ({ name: 'video', type: 'IMAGE' })),
+            ...Array.from({ length: 3 }, () => ({ name: 'audio', type: 'AUDIO' })),
+          ],
+        },
+        {
+          id: 2, type: 'MiniMaxH3ReferenceToVideo', mode: 0,
+          inputs: [
+            { name: 'prompt', type: 'STRING', link: 21 },
+            { name: 'image', type: 'IMAGE', link: 22 },
+            { name: 'noise', type: 'NOISE', link: 24 },
+          ],
+          widgets_values: [],
+        },
+        { id: 3, type: 'SaveVideo', mode: 0, inputs: [{ name: 'video', type: 'LATENT', link: 23 }], widgets_values: [] },
+        {
+          id: 4, type: 'FakeNoise', mode: 0,
+          inputs: [{ name: 'noise_seed', type: 'INT', link: null, widget: { name: 'noise_seed' } }],
+          widgets_values: [123456789],
+        },
+      ],
+      links: [
+        [21, 1, 0, 2, 0, 'STRING'],
+        [22, 1, 1, 2, 1, 'IMAGE'],
+        [23, 2, 0, 3, 0, 'LATENT'],
+        [24, 4, 0, 2, 2, 'NOISE'],
+      ],
+    };
+    const converted = convertUiWorkflowToApi(ui, pickerInfo);
+    assert.ok(converted);
+    assert.equal(converted.mode, 'reference-to-video');
+    assert.equal(converted.promptNodeId, '1');
+    assert.equal(converted.promptInput, 'prompt');
+    assert.equal(converted.workflow['1'].inputs.prompt, '{{PROMPT}}');
+    assert.equal(converted.workflow['1'].inputs.seconds, '{{DURATION}}');
+    assert.equal(converted.defaultDurationSec, 10);
+    assert.equal(converted.workflow['4'].inputs.noise_seed, '{{SEED:123456789}}');
+    assert.deepEqual(converted.workflow['2'].inputs.prompt, ['1', 0]);
+    for (let index = 0; index < 9; index++) {
+      assert.equal(converted.workflow['1'].inputs[`ref_image_${index}`], `{{REF_IMAGE_${index + 1}}}`);
+    }
+    for (let index = 0; index < 3; index++) {
+      assert.equal(converted.workflow['1'].inputs[`ref_video_${index}`], `{{REF_VIDEO_${index + 1}}}`);
+      assert.equal(converted.workflow['1'].inputs[`ref_audio_${index}`], `{{REF_AUDIO_${index + 1}}}`);
+    }
+    assert.equal(converted.acceptsPartialReferenceMedia, true);
+    assert.equal(converted.minReferenceImages, undefined);
+    assert.equal(converted.referenceVariants, undefined);
+    const descriptor = comfyWorkflowDescriptor({
+      id: 'comfy-workflow:u22-like', name: 'u22-like', path: 'u22-like.json', modality: 'video',
+      mode: converted.mode, promptNodeId: converted.promptNodeId, promptInput: converted.promptInput,
+      workflow: converted.workflow, minReferenceImages: converted.minReferenceImages,
+      referenceVariants: converted.referenceVariants,
+      acceptsPartialReferenceMedia: converted.acceptsPartialReferenceMedia,
+    }, 'local-minimax-h3');
+    assert.equal(descriptor.capabilities?.maxInputImages, 9);
+    assert.equal(descriptor.capabilities?.maxInputVideos, 3);
+    assert.equal(descriptor.capabilities?.maxInputAudios, 3);
+    assert.equal(descriptor.capabilities?.maxTotalReferenceMedia, 12);
+    assert.equal(modelMatchesMediaMode(descriptor, 'video', 'reference-to-video'), true);
+  });
+
+  it('uploads reference videos and audio and clears unused image, video and audio slots', async () => {
+    type CapturedNode = { class_type?: string; inputs?: Record<string, unknown> };
+    let captured: Record<string, CapturedNode> | undefined;
+    let uploads = 0;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/upload/image') {
+        uploads += 1;
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ name: `uploaded_${uploads}` }));
+        });
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/prompt') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          captured = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            prompt: Record<string, CapturedNode>;
+          }).prompt;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ prompt_id: 'ref-mix-1' }));
+        });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/history/ref-mix-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          'ref-mix-1': {
+            status: { status_str: 'success', completed: true },
+            outputs: { '2': { videos: [{ filename: 'out.mp4', subfolder: '', type: 'output' }] } },
+          },
+        }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/view') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(Buffer.from('fake-mp4'));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const workflow: SyncedComfyWorkflow = {
+      id: 'comfy-workflow:ref-mix', name: 'ref-mix', path: 'ref-mix.json',
+      modality: 'video', mode: 'reference-to-video', promptNodeId: '1', promptInput: 'prompt',
+      acceptsPartialReferenceMedia: true,
+      defaultDurationSec: 10,
+      workflow: {
+        '1': {
+          class_type: 'FakeH3ReferenceToVideo',
+          inputs: {
+            prompt: '{{PROMPT}}',
+            seconds: '{{DURATION}}',
+            noise_seed: '{{SEED:777}}',
+            ...Object.fromEntries(Array.from({ length: 9 }, (_, index) =>
+              [`ref_image_${index}`, `{{REF_IMAGE_${index + 1}}}`])),
+            ...Object.fromEntries(Array.from({ length: 3 }, (_, index) =>
+              [`ref_video_${index}`, `{{REF_VIDEO_${index + 1}}}`])),
+            ...Object.fromEntries(Array.from({ length: 3 }, (_, index) =>
+              [`ref_audio_${index}`, `{{REF_AUDIO_${index + 1}}}`])),
+          },
+        },
+        '2': { class_type: 'SaveVideo', inputs: { video: ['1', 0] } },
+      },
+    };
+    const generated = await generateLocalWorkflowMedia({
+      baseUrl, notes: 'engine=comfyui', workflow, prompt: 'mixed references', durationSec: 8, seed: 42,
+      referenceImages: [Buffer.from('image')],
+      referenceVideos: [Buffer.from('video')],
+      referenceAudios: [Buffer.from('audio')],
+    });
+    assert.equal(generated.outputs[0]?.mimeType, 'video/mp4');
+    assert.equal(uploads, 3);
+    assert.ok(captured);
+    const inputs = captured['1']!.inputs!;
+    assert.equal(inputs.prompt, 'mixed references');
+    assert.equal(inputs.ref_image_0, 'uploaded_1');
+    assert.equal(inputs.ref_image_1, '');
+    assert.equal(inputs.ref_video_0, 'uploaded_2');
+    assert.equal(inputs.ref_video_1, '');
+    assert.equal(inputs.ref_audio_0, 'uploaded_3');
+    assert.equal(inputs.ref_audio_1, '');
+    assert.equal(inputs.seconds, 8);
+    assert.equal(inputs.noise_seed, 42);
+
+    await generateLocalWorkflowMedia({
+      baseUrl, notes: 'engine=comfyui', workflow, prompt: 'saved defaults',
+      referenceImages: [Buffer.from('image')],
+    });
+    assert.ok(captured);
+    const defaultInputs = captured['1']!.inputs!;
+    assert.equal(defaultInputs.seconds, 10);
+    assert.equal(defaultInputs.noise_seed, 777);
+
+    await assert.rejects(
+      generateLocalWorkflowMedia({
+        baseUrl: 'http://127.0.0.1:1', notes: 'engine=comfyui', workflow, prompt: 'audio only',
+        referenceAudios: [Buffer.from('audio')],
+      }),
+      /needs at least one reference image or video/,
+    );
+    await assert.rejects(
+      generateLocalWorkflowMedia({
+        baseUrl: 'http://127.0.0.1:1', notes: 'engine=comfyui', workflow, prompt: 'too many videos',
+        referenceImages: [Buffer.from('image')],
+        referenceVideos: [Buffer.from('1'), Buffer.from('2'), Buffer.from('3'), Buffer.from('4')],
+      }),
+      /at most 9 reference image\(s\), 3 video\(s\) and 3 audio clip\(s\)/,
+    );
+  });
+
+  it('enforces ComfyUI reference video, audio and total-count limits before upload', async () => {
+    const tokenInputs = {
+      prompt: '{{PROMPT}}',
+      ...Object.fromEntries(Array.from({ length: 9 }, (_, index) =>
+        [`ref_image_${index}`, `{{REF_IMAGE_${index + 1}}}`])),
+      ...Object.fromEntries(Array.from({ length: 3 }, (_, index) =>
+        [`ref_video_${index}`, `{{REF_VIDEO_${index + 1}}}`])),
+      ...Object.fromEntries(Array.from({ length: 3 }, (_, index) =>
+        [`ref_audio_${index}`, `{{REF_AUDIO_${index + 1}}}`])),
+    };
+    const workflow: SyncedComfyWorkflow = {
+      id: 'comfy-workflow:ref-limits', name: 'ref-limits', path: 'ref-limits.json',
+      modality: 'video', mode: 'reference-to-video', promptNodeId: '1', promptInput: 'prompt',
+      acceptsPartialReferenceMedia: true,
+      workflow: {
+        '1': { class_type: 'FakeH3ReferenceToVideo', inputs: tokenInputs },
+        '2': { class_type: 'SaveVideo', inputs: { video: ['1', 0] } },
+      },
+    };
+    const dir = await mkdtemp(path.join(tmpdir(), 'opentv-comfy-ref-limits-'));
+    tempDirs.push(dir);
+    const configPath = path.join(dir, 'config.json');
+    const baseUrl = 'http://127.0.0.1:9';
+    await writeFile(configPath, JSON.stringify({
+      providers: [{
+        id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3', enabled: true,
+        baseUrl, notes: 'engine=comfyui',
+        syncedWorkflowsSource: `workflow|comfyui|${baseUrl}`,
+        syncedWorkflows: [workflow],
+      }],
+    }));
+    const service = new ProviderService(configPath);
+    const png = Buffer.from('image');
+    await assert.rejects(
+      service.generateVideo({
+        model: workflow.id, providerId: 'local-minimax-h3', prompt: 'too many videos',
+        mode: 'reference-to-video', referenceImages: [png],
+        referenceVideos: [Buffer.from('1'), Buffer.from('2'), Buffer.from('3'), Buffer.from('4')],
+      }),
+      /accepts at most 3 reference video\(s\)/,
+    );
+    await assert.rejects(
+      service.generateVideo({
+        model: workflow.id, providerId: 'local-minimax-h3', prompt: 'too many references',
+        mode: 'reference-to-video',
+        referenceImages: Array.from({ length: 9 }, () => png),
+        referenceVideos: [Buffer.from('1'), Buffer.from('2'), Buffer.from('3')],
+        referenceAudios: [Buffer.from('a')],
+      }),
+      /accepts at most 12 reference media in total/,
+    );
   });
 
   it('syncs only the validated workflow as an audio option and runs it end-to-end through /prompt', async () => {
@@ -681,5 +1034,92 @@ describe('Remote ComfyUI workflows as models', () => {
     assert.equal(unsupported.skipped[0]?.path, 'OpenTV/unsupported.json');
     assert.match(unsupported.skipped[0]?.reason ?? '', /does not provide/);
     assert.equal(writes.length, 1);
+  });
+
+  it('applies the requested video aspect ratio and resolution to synced workflow size controls', async () => {
+    type CapturedNode = { class_type?: string; inputs?: Record<string, unknown> };
+    let captured: Record<string, CapturedNode> | undefined;
+    const fakeVideo = Buffer.from('00000018667479706d703432', 'hex');
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/prompt') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          captured = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            prompt: Record<string, CapturedNode>;
+          }).prompt;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ prompt_id: 'size-prompt-1' }));
+        });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/history/size-prompt-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          'size-prompt-1': {
+            status: { status_str: 'success', completed: true },
+            outputs: { '3': { videos: [{ filename: 'resized.mp4', subfolder: '', type: 'output' }] } },
+          },
+        }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/view') {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(fakeVideo);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const workflow: SyncedComfyWorkflow = {
+      id: 'comfy-workflow:test/size-controls',
+      name: 'size controls',
+      path: 'test/size-controls.json',
+      modality: 'video',
+      mode: 'text-to-video',
+      promptNodeId: '1',
+      promptInput: 'prompt',
+      workflow: {
+        '1': { class_type: 'FakeVideoGenerator', inputs: { prompt: '{{PROMPT}}', width: ['2', 0], height: ['2', 1] } },
+        '2': { class_type: 'ResolutionSelector', inputs: { aspect_ratio: '9:16 (Portrait Widescreen)', megapixels: 1, multiple: 32 } },
+        '3': { class_type: 'SaveVideo', inputs: { video: ['1', 0] } },
+      },
+    };
+    const dir = await mkdtemp(path.join(tmpdir(), 'opentv-comfy-size-'));
+    tempDirs.push(dir);
+    const configPath = path.join(dir, 'config.json');
+    await writeFile(configPath, JSON.stringify({
+      providers: [{
+        id: 'local-minimax-h3', kind: 'local-video', name: 'Local MiniMax H3', enabled: true,
+        baseUrl, notes: 'engine=comfyui',
+        syncedWorkflowsSource: `workflow|comfyui|${baseUrl}`,
+        syncedWorkflows: [workflow],
+      }],
+    }));
+
+    const service = new ProviderService(configPath);
+    const generated = await service.generateVideo({
+      model: workflow.id,
+      providerId: 'local-minimax-h3',
+      prompt: 'a wide mountain landscape',
+      aspectRatio: '16:9',
+      resolution: '1080p',
+      mode: 'text-to-video',
+      onProgress: () => {},
+    });
+    assert.equal(generated.outputs.length, 1);
+    assert.equal(generated.outputs[0].mimeType, 'video/mp4');
+    assert.ok(captured, 'the synced workflow should be submitted');
+    assert.equal(captured['1'].inputs?.prompt, 'a wide mountain landscape');
+    assert.equal(captured['2'].inputs?.aspect_ratio, '16:9 (Widescreen)');
+    assert.ok(
+      Math.abs(Number(captured['2'].inputs?.megapixels) - 2.0736) < 0.001,
+      `expected 1080p 16:9 target megapixels, got ${String(captured['2'].inputs?.megapixels)}`,
+    );
   });
 });

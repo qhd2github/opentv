@@ -608,6 +608,8 @@ export interface SyncedComfyWorkflow {
   minReferenceImages?: number;
   /** Reduced API graphs keyed by the supplied reference-image count. */
   referenceVariants?: Record<string, Record<string, unknown>>;
+  /** Frontend reference pickers accept empty trailing image/video/audio slots. */
+  acceptsPartialReferenceMedia?: boolean;
   promptNodeId: string;
   promptInput: string;
   /** API-format graph ready for ComfyUI `/prompt`; the prompt field holds `{{PROMPT}}`. */
@@ -704,6 +706,10 @@ export interface ModelCapabilities {
   acceptsVoiceId?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
+  maxInputVideos?: number;
+  maxInputAudios?: number;
+  /** Upper bound across all reference media of a single generation. */
+  maxTotalReferenceMedia?: number;
   supportsOmniReferenceExtend?: boolean;
   durations?: number[];
   defaultDuration?: number;

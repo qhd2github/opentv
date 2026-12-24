@@ -174,8 +174,8 @@ const VALIDATION_MESSAGES: Record<
     en: 'First-last-frame mode is missing the last frame image. Provide both first and last frames.',
   },
   video_ref_missing_image: {
-    zh: '全能参考视频模式需要连接上游图片节点或上传参考图。',
-    en: 'Reference-to-video requires an upstream image node or an uploaded reference image.',
+    zh: '全能参考视频模式需要至少一张参考图或一段参考视频（参考音频不能单独使用）。',
+    en: 'Reference-to-video needs at least one reference image or reference video; reference audio cannot be used on its own.',
   },
   video_extend_missing_video: {
     zh: '视频续写模式需要连接上游视频节点或上传源视频。',
@@ -844,7 +844,7 @@ export function validateResolvedNodeInputs(
         return null;
       }
       if (videoMode === 'reference-to-video') {
-        if (input.directImageCount < 1) {
+        if (input.directImageCount + input.directVideoCount < 1) {
           return makeIssue('video_ref_missing_image', videoMode);
         }
         return null;

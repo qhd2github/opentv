@@ -222,6 +222,8 @@ export interface VideoGenerationRequest {
   image?: string | Buffer;
   lastImage?: string | Buffer;
   referenceImages?: Array<string | Buffer>;
+  referenceVideos?: Array<string | Buffer>;
+  referenceAudios?: Array<string | Buffer>;
   video?: string | Buffer;
   audio?: string | Buffer;
   duration?: number;
@@ -3117,7 +3119,8 @@ export class ProviderService {
           apiKey: provider.apiKey,
           notes: provider.notes,
           workflow,
-          prompt: req.prompt,
+          prompt: req.prompt, aspectRatio: req.aspectRatio,
+          seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
           referenceImages: req.referenceImages,
           signal: req.signal,
           onProgress: req.onProgress,
@@ -3184,6 +3187,32 @@ export class ProviderService {
     if (referenceOnly && (singleInput || ((engine === 'comfyui' || engine === 'freevideo') && !multiReferenceSupport)) && (req.referenceImages?.length ?? 0) > 1) {
       throw new Error('当前视频通道仅支持一张参考图，请移除多余图片或切换到支持多参考图的通道。');
     }
+    const referenceVideos = req.referenceVideos ?? [];
+    const referenceAudios = req.referenceAudios ?? [];
+    const comfyWorkflowModel = provider.kind === 'local-video' && isComfyWorkflowModelId(model.id);
+    if (referenceVideos.length > 0 || referenceAudios.length > 0) {
+      if (!referenceOnly) throw new Error('Reference video and reference audio are only supported in reference-to-video mode.');
+      if (!comfyWorkflowModel) {
+        throw new Error('Reference video and reference audio are currently supported only by synced ComfyUI workflow models.');
+      }
+      const maxVideos = model.capabilities?.maxInputVideos ?? 0;
+      const maxAudios = model.capabilities?.maxInputAudios ?? 0;
+      if (referenceVideos.length > maxVideos) {
+        throw new Error(maxVideos === 0
+          ? `${model.displayName || model.id} does not support reference video.`
+          : `${model.displayName || model.id} accepts at most ${maxVideos} reference video(s); received ${referenceVideos.length}.`);
+      }
+      if (referenceAudios.length > maxAudios) {
+        throw new Error(maxAudios === 0
+          ? `${model.displayName || model.id} does not support reference audio.`
+          : `${model.displayName || model.id} accepts at most ${maxAudios} reference audio clip(s); received ${referenceAudios.length}.`);
+      }
+    }
+    const maxReferenceTotal = model.capabilities?.maxTotalReferenceMedia;
+    if (referenceOnly && maxReferenceTotal !== undefined &&
+      (req.referenceImages?.length ?? 0) + referenceVideos.length + referenceAudios.length > maxReferenceTotal) {
+      throw new Error(`${model.displayName || model.id} accepts at most ${maxReferenceTotal} reference media in total (images, videos and audio).`);
+    }
     const image = referenceOnly && singleInput ? req.referenceImages?.[0] : req.image;
 
     if (req.image) await validateProviderMediaInput(req.image, 'image', { signal: req.signal });
@@ -3191,6 +3220,16 @@ export class ProviderService {
     if (req.referenceImages?.length) {
       for (const ref of req.referenceImages) {
         await validateProviderMediaInput(ref, 'image', { signal: req.signal });
+      }
+    }
+    if (referenceVideos.length) {
+      for (const ref of referenceVideos) {
+        await validateProviderMediaInput(ref, 'video', { signal: req.signal });
+      }
+    }
+    if (referenceAudios.length) {
+      for (const ref of referenceAudios) {
+        await validateProviderMediaInput(ref, 'audio', { signal: req.signal });
       }
     }
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
@@ -3373,8 +3412,11 @@ export class ProviderService {
           notes: provider.notes,
           workflow,
           prompt: req.prompt,
-          durationSec: req.duration,
+          durationSec: req.duration, aspectRatio: req.aspectRatio, resolution: req.resolution,
+          seed: typeof req.extraParams?.seed === 'number' ? req.extraParams.seed : undefined,
           referenceImages: workflowReferenceImages,
+          referenceVideos: referenceOnly ? referenceVideos : undefined,
+          referenceAudios: referenceOnly ? referenceAudios : undefined,
           signal: req.signal,
           onProgress: req.onProgress,
         });
@@ -3958,6 +4000,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       firstFramePath?: string;
       lastFramePath?: string;
       referenceImagePaths?: string[];
+      referenceVideoPaths?: string[];
+      referenceAudioPaths?: string[];
       videoPath?: string;
       audioPath?: string;
       mode?: string;
@@ -4003,6 +4047,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
         referenceImages: input.referenceImagePaths,
+        referenceVideos: input.referenceVideoPaths,
+        referenceAudios: input.referenceAudioPaths,
         video: input.videoPath,
         audio: input.audioPath,
         duration: input.durationSec,

@@ -25,6 +25,7 @@ import {
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
+import { applyWorkflowSizeControls } from './comfyui-workflow-size.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
 import os from 'node:os';
@@ -34,7 +35,6 @@ import type { LocalH3DoctorReport, LocalWorkflowTemplateKind, ModelDescriptor, P
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
 
 const processEnv = process.env;
-
 
 export const DEFAULT_LOCAL_H3_URL = 'http://127.0.0.1:8188';
 export type LocalVideoEngine = 'freevideo' | 'comfyui' | 'sglang' | 'tela' | 'h3c' | 'h3-ncnn';
@@ -358,14 +358,32 @@ async function resolveInputMedia(
   signal?: AbortSignal,
 ): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
   if (Buffer.isBuffer(input)) {
-    return { buffer: input, filename: fallbackName, mimeType: 'image/png' };
+    return { buffer: input, filename: fallbackName, mimeType: inferMimeTypeFromFilename(fallbackName, 'image/png') };
   }
   const trimmed = input.trim();
   if (trimmed.startsWith('data:')) {
     const match = /^data:([^;,]+);base64,(.+)$/i.exec(trimmed);
     if (!match) throw new Error('Invalid data URL for local video input media');
     const mimeType = match[1];
-    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
+      ? 'jpg'
+      : mimeType.includes('webp')
+        ? 'webp'
+        : mimeType.includes('mp4')
+          ? 'mp4'
+          : mimeType.includes('webm')
+            ? 'webm'
+            : mimeType.includes('quicktime')
+              ? 'mov'
+              : mimeType.includes('mpeg')
+                ? 'mp3'
+                : mimeType.includes('wav')
+                  ? 'wav'
+                  : mimeType.includes('flac')
+                    ? 'flac'
+                    : mimeType.includes('ogg')
+                      ? 'ogg'
+                      : 'png';
     return {
       buffer: Buffer.from(match[2], 'base64'),
       filename: `${path.parse(fallbackName).name}.${ext}`,
@@ -385,7 +403,7 @@ async function resolveInputMedia(
   // Local file path
   const buf = await readFile(trimmed);
   const ext = path.extname(trimmed).toLowerCase();
-  const mimeType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+  const mimeType = inferMimeTypeFromFilename(trimmed, ext === '.jpeg' || ext === '.jpg' ? 'image/jpeg' : 'image/png');
   return {
     buffer: buf,
     filename: path.basename(trimmed) || fallbackName,
@@ -1366,8 +1384,11 @@ export async function generateLocalWorkflowMedia(opts: {
   notes?: string;
   workflow: SyncedComfyWorkflow;
   prompt: string;
-  durationSec?: number;
+  durationSec?: number; aspectRatio?: string; resolution?: string;
+  seed?: number;
   referenceImages?: Array<string | Buffer>;
+  referenceVideos?: Array<string | Buffer>;
+  referenceAudios?: Array<string | Buffer>;
   signal?: AbortSignal;
   onProgress?: (status: string) => void | Promise<void>;
 }): Promise<LocalGenerationResult> {
@@ -1380,33 +1401,80 @@ export async function generateLocalWorkflowMedia(opts: {
   const promptToken = '{{PROMPT}}';
   const durationToken = '{{DURATION}}';
   const duration = opts.durationSec ?? opts.workflow.defaultDurationSec;
-  const refIndexes = [...new Set([...JSON.stringify(opts.workflow.workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => Number(match[1])))];
+  const seed = opts.seed;
+  const indexesOf = (pattern: RegExp): number[] => [...new Set(
+    [...JSON.stringify(opts.workflow.workflow).matchAll(pattern)].map((match) => Number(match[1])),
+  )];
+  const refIndexes = indexesOf(/\{\{REF_IMAGE_(\d+)\}\}/g);
+  const videoIndexes = indexesOf(/\{\{REF_VIDEO_(\d+)\}\}/g);
+  const audioIndexes = indexesOf(/\{\{REF_AUDIO_(\d+)\}\}/g);
   const requiredReferences = refIndexes.length > 0 ? Math.max(...refIndexes) : 0;
+  const requiredVideos = videoIndexes.length > 0 ? Math.max(...videoIndexes) : 0;
+  const requiredAudios = audioIndexes.length > 0 ? Math.max(...audioIndexes) : 0;
   const providedReferences = opts.referenceImages?.length ?? 0;
-  const minimumReferences = requiredReferences > 0
-    ? Math.max(1, Math.min(requiredReferences, opts.workflow.minReferenceImages ?? requiredReferences))
-    : 0;
-  const reducedWorkflow = providedReferences < requiredReferences
-    ? opts.workflow.referenceVariants?.[String(providedReferences)]
-    : undefined;
-  if (requiredReferences > 0 && (providedReferences > requiredReferences || (providedReferences < requiredReferences && !reducedWorkflow))) {
-    throw new Error(minimumReferences === requiredReferences
-      ? `This workflow needs ${requiredReferences} reference image(s); received ${providedReferences}.`
-      : `This workflow accepts ${minimumReferences}-${requiredReferences} reference images; received ${providedReferences}.`);
-  }
-  const uploadedReferences: string[] = [];
-  if (requiredReferences > 0) {
-    const cleanBaseUrl = cleanHttpBaseUrl(opts.baseUrl);
-    for (let i = 0; i < providedReferences; i++) {
-      await opts.onProgress?.(`Uploading reference image ${i + 1} to local server...`);
-      uploadedReferences.push(await uploadComfyImage(
-        cleanBaseUrl, opts.apiKey, opts.referenceImages![i], `workflow_ref_${i + 1}.png`, opts.signal,
-      ));
+  const providedVideos = opts.referenceVideos?.length ?? 0;
+  const providedAudios = opts.referenceAudios?.length ?? 0;
+  const acceptsPartial = opts.workflow.acceptsPartialReferenceMedia === true;
+  let reducedWorkflow: Record<string, unknown> | undefined;
+  if (acceptsPartial) {
+    if (providedReferences > requiredReferences || providedVideos > requiredVideos ||
+      providedAudios > requiredAudios) {
+      throw new Error(
+        `This workflow accepts at most ${requiredReferences} reference image(s), ${requiredVideos} video(s) and ` +
+        `${requiredAudios} audio clip(s); received ${providedReferences} image(s), ${providedVideos} video(s) and ` +
+        `${providedAudios} audio clip(s).`,
+      );
     }
+    if (providedReferences + providedVideos === 0) {
+      throw new Error('This reference workflow needs at least one reference image or video; audio cannot be used on its own.');
+    }
+    if (providedReferences + providedVideos + providedAudios > 12) {
+      throw new Error('This reference workflow accepts at most 12 reference media in total (images, videos and audio).');
+    }
+  } else {
+    const minimumReferences = requiredReferences > 0
+      ? Math.max(1, Math.min(requiredReferences, opts.workflow.minReferenceImages ?? requiredReferences))
+      : 0;
+    reducedWorkflow = providedReferences < requiredReferences
+      ? opts.workflow.referenceVariants?.[String(providedReferences)]
+      : undefined;
+    if (requiredReferences > 0 && (providedReferences > requiredReferences || (providedReferences < requiredReferences && !reducedWorkflow))) {
+      throw new Error(minimumReferences === requiredReferences
+        ? `This workflow needs ${requiredReferences} reference image(s); received ${providedReferences}.`
+        : `This workflow accepts ${minimumReferences}-${requiredReferences} reference images; received ${providedReferences}.`);
+    }
+    if (providedVideos > 0 || providedAudios > 0) {
+      throw new Error('This workflow does not accept reference video or audio inputs.');
+    }
+  }
+  const cleanBaseUrl = cleanHttpBaseUrl(opts.baseUrl);
+  const uploadedReferences: string[] = [];
+  const uploadedVideos: string[] = [];
+  const uploadedAudios: string[] = [];
+  for (let i = 0; i < providedReferences; i++) {
+    await opts.onProgress?.(`Uploading reference image ${i + 1} to local server...`);
+    uploadedReferences.push(await uploadComfyImage(
+      cleanBaseUrl, opts.apiKey, opts.referenceImages![i], `workflow_ref_${i + 1}.png`, opts.signal,
+    ));
+  }
+  for (let i = 0; i < providedVideos; i++) {
+    await opts.onProgress?.(`Uploading reference video ${i + 1} to local server...`);
+    uploadedVideos.push(await uploadComfyImage(
+      cleanBaseUrl, opts.apiKey, opts.referenceVideos![i], `workflow_ref_video_${i + 1}.mp4`, opts.signal,
+    ));
+  }
+  for (let i = 0; i < providedAudios; i++) {
+    await opts.onProgress?.(`Uploading reference audio ${i + 1} to local server...`);
+    uploadedAudios.push(await uploadComfyImage(
+      cleanBaseUrl, opts.apiKey, opts.referenceAudios![i], `workflow_ref_audio_${i + 1}.wav`, opts.signal,
+    ));
   }
   let placed = false;
   const substitute = (value: unknown): unknown => {
     if (typeof value === 'string') {
+      if (value === durationToken && duration !== undefined) return duration;
+      const seedToken = /^\{\{SEED:(-?\d+(?:\.\d+)?)\}\}$/.exec(value);
+      if (seedToken) return seed ?? Number(seedToken[1]);
       let next = value;
       if (next.includes(promptToken)) {
         placed = true;
@@ -1416,7 +1484,13 @@ export async function generateLocalWorkflowMedia(opts: {
         next = next.split(durationToken).join(String(duration));
       }
       next = next.replace(/\{\{REF_IMAGE_(\d+)\}\}/g, (token, index: string) =>
-        uploadedReferences[Number(index) - 1] ?? token);
+        uploadedReferences[Number(index) - 1] ?? (acceptsPartial ? '' : token));
+      next = next.replace(/\{\{REF_VIDEO_(\d+)\}\}/g, (token, index: string) =>
+        uploadedVideos[Number(index) - 1] ?? (acceptsPartial ? '' : token));
+      next = next.replace(/\{\{REF_AUDIO_(\d+)\}\}/g, (token, index: string) =>
+        uploadedAudios[Number(index) - 1] ?? (acceptsPartial ? '' : token));
+      next = next.replace(/\{\{SEED(?::(-?\d+(?:\.\d+)?))?\}\}/g, (_token, fallback: string) =>
+        String(seed ?? Number(fallback)));
       return next;
     }
     if (Array.isArray(value)) return value.map(substitute);
@@ -1428,7 +1502,7 @@ export async function generateLocalWorkflowMedia(opts: {
     return value;
   };
   const prepared = JSON.parse(JSON.stringify(reducedWorkflow ?? opts.workflow.workflow)) as Record<string, unknown>;
-  const workflow = substitute(prepared) as Record<string, unknown>;
+  const workflow = applyWorkflowSizeControls(substitute(prepared) as Record<string, unknown>, opts);
   if (!placed) throw new Error('The synced audio workflow is missing its prompt placeholder. Sync models again.');
   return runComfyPromptAndDownload({
     baseUrl: cleanHttpBaseUrl(opts.baseUrl),

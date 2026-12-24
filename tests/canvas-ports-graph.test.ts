@@ -164,10 +164,12 @@ describe('shared/canvas-ports', () => {
         ports.map((p) => [p.id, p.channel]),
         [
           ['ref_image', 'image'],
+          ['ref_video', 'video'],
+          ['ref_audio', 'audio'],
           ['prompt', 'text'],
         ],
       );
-      assert.equal(ports[0].multiple, true);
+      assert.equal(ports.every((port) => port.multiple === true), true);
     }
     for (const mode of ['image-to-video', 'text-to-video', undefined]) {
       assert.deepEqual(

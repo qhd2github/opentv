@@ -195,6 +195,8 @@ export interface ProviderGatewayLike extends AudioModelSource {
     firstFramePath?: string;
     lastFramePath?: string;
     referenceImagePaths?: string[];
+    referenceVideoPaths?: string[];
+    referenceAudioPaths?: string[];
     videoPath?: string;
     audioPath?: string;
     mode?: string;
@@ -1892,6 +1894,7 @@ export class WorkflowExecutor {
       const isLipsync = videoMode === 'lipsync';
       const isUpscale = videoMode === 'upscale';
       const isExtend = videoMode === 'video-extend';
+      const isReference = videoMode === 'reference-to-video';
       const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
       if (usesVideoInput) {
         push('video', upstream.videoClipPaths[0]?.path);
@@ -1904,6 +1907,12 @@ export class WorkflowExecutor {
       }
       if (isUpscale || isExtend) {
         return items;
+      }
+      if (isReference) {
+        for (const clip of upstream.videoClipPaths) push('video', clip.path);
+        items.push(...upstream.missingVideos);
+        for (const track of upstream.audioTracks) push('audio', track.path);
+        items.push(...upstream.missingAudios);
       }
       push('image', firstFramePath);
       push('image', lastFramePath);
@@ -2918,6 +2927,10 @@ export class WorkflowExecutor {
               isTextToVideo || isLipsync || isUpscale || isExtend
                 ? []
                 : upstream.referenceImagePaths,
+            referenceVideoPaths:
+              videoMode === 'reference-to-video' ? upstream.videoClipPaths.map((clip) => clip.path) : undefined,
+            referenceAudioPaths:
+              videoMode === 'reference-to-video' ? upstream.audioTracks.map((track) => track.path) : undefined,
             videoPath: usesVideoInput ? upstreamVideoPath : undefined,
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,

@@ -38,6 +38,8 @@ export interface ComfyWorkflowConversion {
   minReferenceImages?: number;
   /** Reduced API graphs for each accepted reference count below the maximum. */
   referenceVariants?: Record<string, Record<string, { class_type: string; inputs: Record<string, unknown> }>>;
+  /** PickReferenceMedia can leave trailing image/video/audio slots empty. */
+  acceptsPartialReferenceMedia?: boolean;
 }
 
 function inputSpecs(info: ComfyNodeInfo | undefined): Record<string, unknown> {
@@ -101,9 +103,9 @@ const AUDIO_SAVE = /SaveAudio/i;
 const IMAGE_SAVE = /^SaveImage/i;
 const VIDEO_SAVE = /^(?:SaveVideo|SaveVideoAdvanced|VHS_VideoCombine|.*VideoOutput)$/i;
 const MEDIA_LOADER = /^(?:LoadAudio|LoadImage|LoadImageMask|LoadVideo|LoadLatent|VHS_LoadVideo|VHS_LoadAudioUpload)$/i;
-// Nodes whose generated output requires a media source chosen in the saved
-// graph. They are not text-only models (image/video editing, reference media).
-const UNSAFE_REF_FIELD = /^(?:ref_(?:video|audio)_\d+|media_files)$/i;
+// `media_files` bypasses the typed PickReferenceMedia slots and has no upload
+// contract yet; keep rejecting just that field.
+const UNSAFE_REF_FIELD = /^media_files$/i;
 // Saved graph references models that the remote loader currently cannot open
 // (for example its VAE file is missing even though the catalog lists it).
 const EXCLUDED_WORKFLOW_PREFIXES = ['C08-', 'C09-', 'C10-', 'C11-', 'C13-', 'Z11-', 'U48-P-H3'];
@@ -118,7 +120,11 @@ function mediaSaveModality(classType: string): ModelModality | undefined {
 function promptCandidateOnNode(node: { class_type?: string; inputs: Record<string, unknown> } | undefined): string | null {
   if (!node) return null;
   for (const key of ['prompt', 'text', 'positive_prompt', 'caption', 'tags']) {
-    if (key in node.inputs) return key;
+    // Only a literal text widget can be replaced with {{PROMPT}}. A linked
+    // "prompt" input points at a prompt-producing node (for example the H3
+    // reference picker's prompt-refinement output); keep following that link
+    // so the user's text is written into the actual text source.
+    if (typeof node.inputs[key] === 'string') return key;
   }
   return null;
 }
@@ -395,6 +401,34 @@ export function convertUiWorkflowToApi(
     }
   }
 
+  // rgthree's SetNode/GetNode and ComfyUI's Reroute are frontend-only wiring
+  // helpers: they never reach /prompt. Resolve their values inside the UI graph
+  // so workflows that use them still convert to a runnable API prompt.
+  const setNodeByKey = new Map<string, UiNode>();
+  for (const rawNode of ui.nodes as UiNode[]) {
+    if (!rawNode || rawNode.type !== 'SetNode' || !Array.isArray(rawNode.widgets_values)) continue;
+    const key = rawNode.widgets_values[0];
+    if (typeof key === 'string' && key && !setNodeByKey.has(key)) setNodeByKey.set(key, rawNode);
+  }
+  const resolveVirtualOrigin = (link: { originId: string; originSlot: number }) => {
+    const origin = rawById.get(link.originId);
+    if (origin?.type === 'Reroute' || origin?.type === 'Reroute (rgthree)') {
+      const passThrough = (origin.inputs ?? []).find(
+        (candidate) => candidate?.link !== null && candidate?.link !== undefined,
+      );
+      return passThrough ? links.get(Number(passThrough.link)) ?? null : null;
+    }
+    if (origin?.type === 'GetNode') {
+      const key = Array.isArray(origin.widgets_values) ? origin.widgets_values[0] : undefined;
+      const setNode = typeof key === 'string' ? setNodeByKey.get(key) : undefined;
+      const source = (setNode?.inputs ?? []).find(
+        (candidate) => candidate?.link !== null && candidate?.link !== undefined,
+      );
+      return source ? links.get(Number(source.link)) ?? null : null;
+    }
+    return link;
+  };
+
   for (const rawNode of ui.nodes as UiNode[]) {
     if (!rawNode || typeof rawNode !== 'object' || typeof rawNode.type !== 'string') continue;
     if (rawNode.id === undefined || rawNode.id === null) continue;
@@ -412,25 +446,33 @@ export function convertUiWorkflowToApi(
       // rewired by ComfyUI's frontend to the matching input of the node behind
       // it (for example a disabled RTX super-resolution step).
       let hops = 0;
-      let originRaw = rawById.get(link.originId);
-      while (originRaw?.mode === 4) {
-        const outputType = originRaw.outputs?.[link.originSlot]?.type;
-        const passThrough = (originRaw.inputs ?? []).find(
-          (candidate) => candidate?.link !== null && candidate?.link !== undefined &&
-            (!outputType || candidate.type === outputType),
-        );
-        if (!passThrough) {
-          const anyLinked = (originRaw.inputs ?? []).find((candidate) => candidate?.link !== null && candidate?.link !== undefined);
-          if (!anyLinked) return null;
-          const next = links.get(Number(anyLinked.link));
-          if (!next) return null;
-          link = next;
+      while (true) {
+        const originRaw = rawById.get(link.originId);
+        if (originRaw?.type === 'Reroute' || originRaw?.type === 'Reroute (rgthree)' ||
+          originRaw?.type === 'GetNode') {
+          const resolved = resolveVirtualOrigin(link);
+          if (!resolved) return null;
+          link = resolved;
+        } else if (originRaw?.mode === 4) {
+          const outputType = originRaw.outputs?.[link.originSlot]?.type;
+          const passThrough = (originRaw.inputs ?? []).find(
+            (candidate) => candidate?.link !== null && candidate?.link !== undefined &&
+              (!outputType || candidate.type === outputType),
+          );
+          if (!passThrough) {
+            const anyLinked = (originRaw.inputs ?? []).find((candidate) => candidate?.link !== null && candidate?.link !== undefined);
+            if (!anyLinked) return null;
+            const next = links.get(Number(anyLinked.link));
+            if (!next) return null;
+            link = next;
+          } else {
+            const next = links.get(Number(passThrough.link));
+            if (!next) return null;
+            link = next;
+          }
         } else {
-          const next = links.get(Number(passThrough.link));
-          if (!next) return null;
-          link = next;
+          break;
         }
-        originRaw = rawById.get(link.originId);
         if (++hops > 32) return null;
       }
       if (!converted[link.originId]) {
@@ -560,22 +602,27 @@ export function convertUiWorkflowToApi(
 
   if (modality === 'video') {
     // MiniMax H3's picker stores the saved sample files in its widget values.
-    // Replace only the populated image slots with model inputs; the execution
-    // layer uploads the user's images and substitutes these tokens. Reference
-    // video/audio slots are not part of the video node's model contract yet.
+    // Count populated slots here to detect the mode and to keep FL2VA graphs on
+    // their first/last image inputs. Reference workflows expose every slot as a
+    // model input after first-last-frame detection below.
     let referenceImageCount = 0;
+    let hasPopulatedReferenceMedia = false;
     for (const node of Object.values(converted)) {
       if (!/PickReferenceMedia/i.test(node.class_type)) continue;
       for (const [key, value] of Object.entries(node.inputs)) {
         if (UNSAFE_REF_FIELD.test(key) && typeof value === 'string' &&
           value.trim() !== '' && value.trim() !== '[]') return null;
+        if (/^ref_(?:image|video|audio)_\d+$/i.test(key) && typeof value === 'string' &&
+          value.trim() !== '') {
+          hasPopulatedReferenceMedia = true;
+        }
         if (/^ref_image_\d+$/i.test(key) && typeof value === 'string' && value.trim() !== '') {
           referenceImageCount += 1;
           node.inputs[key] = `{{REF_IMAGE_${referenceImageCount}}}`;
         }
       }
     }
-    if (referenceImageCount > 0) mode = 'reference-to-video';
+    if (referenceImageCount > 0 || hasPopulatedReferenceMedia) mode = 'reference-to-video';
   }
   for (const node of Object.values(converted)) {
     // needs an uploaded/media source we cannot supply as a text model
@@ -598,11 +645,36 @@ export function convertUiWorkflowToApi(
       }
     }
   }
+  if (modality === 'video') {
+    // H3 video length is driven by the reference picker's `seconds` widget;
+    // downstream frames/latents read that output. Expose it as the workflow's
+    // duration input instead of keeping the author's sample length.
+    for (const node of Object.values(workflow)) {
+      if (!/PickReferenceMedia/i.test(node.class_type)) continue;
+      if (typeof node.inputs.seconds === 'number' && Number.isFinite(node.inputs.seconds) &&
+        node.inputs.seconds > 0) {
+        if (defaultDurationSec === undefined) defaultDurationSec = node.inputs.seconds;
+        node.inputs.seconds = '{{DURATION}}';
+      }
+    }
+  }
+  if (modality !== 'audio') {
+    // Keep the saved seed as the default inside the token; when the node
+    // supplies a seed, every seed widget uses it for one reproducible take.
+    for (const node of Object.values(workflow)) {
+      for (const [key, value] of Object.entries(node.inputs)) {
+        if (/seed/i.test(key) && typeof value === 'number' && Number.isFinite(value)) {
+          node.inputs[key] = `{{SEED:${value}}}`;
+        }
+      }
+    }
+  }
   if (modality === 'video' && mode === 'reference-to-video' && hasFirstLastFrameInputs(workflow)) {
     mode = 'first-last-frame';
   }
   let minReferenceImages: number | undefined;
   let referenceVariants: Record<string, Record<string, { class_type: string; inputs: Record<string, unknown> }>> | undefined;
+  let acceptsPartialReferenceMedia = false;
   if (modality === 'image') {
     const referenceIndexes = [...new Set(
       [...JSON.stringify(workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => Number(match[1])),
@@ -631,6 +703,28 @@ export function convertUiWorkflowToApi(
         }
       }
     }
+  } else if (modality === 'video' && mode === 'reference-to-video') {
+    // A saved picker only keeps sample file names in the slots its author
+    // populated. Expose every image, video and audio slot as a model input;
+    // unused trailing slots may stay empty, so one workflow serves any mix
+    // within the model limits instead of exactly the saved samples.
+    const pickers = Object.values(workflow).filter((node) => /PickReferenceMedia/i.test(node.class_type));
+    if (pickers.length === 1) {
+      const picker = pickers[0];
+      const assignTokens = (pattern: RegExp, prefix: string): number => {
+        const keys = Object.keys(picker.inputs)
+          .filter((key) => pattern.test(key) && typeof picker.inputs[key] === 'string')
+          .sort((a, b) => Number(a.slice(a.lastIndexOf('_') + 1)) - Number(b.slice(b.lastIndexOf('_') + 1)));
+        keys.forEach((key, index) => {
+          picker.inputs[key] = `{{${prefix}${index + 1}}}`;
+        });
+        return keys.length;
+      };
+      const images = assignTokens(/^ref_image_\d+$/i, 'REF_IMAGE_');
+      const videos = assignTokens(/^ref_video_\d+$/i, 'REF_VIDEO_');
+      const audios = assignTokens(/^ref_audio_\d+$/i, 'REF_AUDIO_');
+      if (images + videos + audios > 0) acceptsPartialReferenceMedia = true;
+    }
   }
   return {
     workflow,
@@ -641,6 +735,7 @@ export function convertUiWorkflowToApi(
     defaultDurationSec,
     ...(minReferenceImages !== undefined ? { minReferenceImages } : {}),
     ...(referenceVariants ? { referenceVariants } : {}),
+    ...(acceptsPartialReferenceMedia ? { acceptsPartialReferenceMedia: true } : {}),
   };
 }
 
@@ -660,6 +755,13 @@ export function comfyWorkflowDescriptor(
   const referenceImageCount = new Set(
     [...JSON.stringify(workflow.workflow).matchAll(/\{\{REF_IMAGE_(\d+)\}\}/g)].map((match) => match[1]),
   ).size;
+  const referenceVideoCount = new Set(
+    [...JSON.stringify(workflow.workflow).matchAll(/\{\{REF_VIDEO_(\d+)\}\}/g)].map((match) => match[1]),
+  ).size;
+  const referenceAudioCount = new Set(
+    [...JSON.stringify(workflow.workflow).matchAll(/\{\{REF_AUDIO_(\d+)\}\}/g)].map((match) => match[1]),
+  ).size;
+  const hasReferenceInputs = referenceImageCount + referenceVideoCount + referenceAudioCount > 0;
   return {
     id: workflow.id,
     name: workflow.name,
@@ -673,9 +775,14 @@ export function comfyWorkflowDescriptor(
     priceUsd: 0,
     priceLabel: 'ComfyUI workflow',
     supportedModes: [mode],
-    ...(referenceImageCount > 0 ? {
+    ...(hasReferenceInputs ? {
       ...(mode === 'first-last-frame' ? { supportsFirstLastFrame: true } : { supportsReferenceImages: true }),
-      capabilities: { maxInputImages: referenceImageCount },
+      capabilities: {
+        ...(referenceImageCount > 0 ? { maxInputImages: referenceImageCount } : {}),
+        ...(referenceVideoCount > 0 ? { maxInputVideos: referenceVideoCount } : {}),
+        ...(referenceAudioCount > 0 ? { maxInputAudios: referenceAudioCount } : {}),
+        ...(workflow.acceptsPartialReferenceMedia ? { maxTotalReferenceMedia: 12 } : {}),
+      },
     } : {}),
     available: true,
   };
@@ -844,6 +951,7 @@ export async function discoverRemoteComfyWorkflows(
       ...(conversion.defaultDurationSec !== undefined ? { defaultDurationSec: conversion.defaultDurationSec } : {}),
       ...(conversion.minReferenceImages !== undefined ? { minReferenceImages: conversion.minReferenceImages } : {}),
       ...(conversion.referenceVariants ? { referenceVariants: conversion.referenceVariants } : {}),
+      ...(conversion.acceptsPartialReferenceMedia ? { acceptsPartialReferenceMedia: true } : {}),
       promptNodeId: conversion.promptNodeId,
       promptInput: conversion.promptInput,
       workflow: conversion.workflow,

@@ -105,8 +105,14 @@ export function getNodeInputPorts(nodeType: NodeType, mode?: string): PortSpec[]
         normalizedMode === 'reference_to_video' ||
         normalizedMode === 'ref2v'
       ) {
+        // Reuse the localized reference labels already used by text/audio
+        // inputs so this mode adds no new inline translations.
+        const videoReference = getNodeInputPorts('text').find((port) => port.id === 'video')!;
+        const audioReference = getNodeInputPorts('audio').find((port) => port.id === 'audio')!;
         return [
           { id: 'ref_image', channel: 'image', labelZh: '参考图', labelEn: 'Reference Image', multiple: true },
+          { ...videoReference, id: 'ref_video', labelEn: 'Reference Video' },
+          { ...audioReference, id: 'ref_audio', labelEn: 'Reference Audio' },
           { id: 'prompt', channel: 'text', labelZh: '提示词', labelEn: 'Prompt', multiple: true },
         ];
       }
