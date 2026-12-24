@@ -1,6 +1,7 @@
-import type { ModelDescriptor, ModelModality, ProviderConfig, SyncedComfyWorkflow } from '../../shared/types.ts';
+import type { ModelCapabilities, ModelDescriptor, ModelModality, ProviderConfig, SyncedComfyWorkflow } from '../../shared/types.ts';
 import { COMFY_WORKFLOW_MODEL_PREFIX } from '../../shared/comfy-workflow-models.ts';
 import { BUILTIN_COMFY_WORKFLOWS, type BuiltinComfyWorkflow } from './comfyui-builtin-workflows.ts';
+import { findComfyWorkflowVoiceControl } from './comfyui-workflow-voice.ts';
 
 interface ComfyInputs {
   required?: Record<string, unknown>;
@@ -762,6 +763,21 @@ export function comfyWorkflowDescriptor(
     [...JSON.stringify(workflow.workflow).matchAll(/\{\{REF_AUDIO_(\d+)\}\}/g)].map((match) => match[1]),
   ).size;
   const hasReferenceInputs = referenceImageCount + referenceVideoCount + referenceAudioCount > 0;
+  const voiceControl = workflow.modality === 'audio'
+    ? findComfyWorkflowVoiceControl(workflow.workflow, {
+        promptNodeId: workflow.promptNodeId,
+        promptInput: workflow.promptInput,
+      })
+    : undefined;
+  const capabilities: ModelCapabilities = {
+    ...(voiceControl?.kind === 'id' ? { acceptsVoiceId: true } : {}),
+    ...(voiceControl?.kind === 'description' ? { acceptsVoiceDescription: true } : {}),
+    ...(voiceControl?.value.trim() ? { defaultVoice: voiceControl.value.trim() } : {}),
+    ...(referenceImageCount > 0 ? { maxInputImages: referenceImageCount } : {}),
+    ...(referenceVideoCount > 0 ? { maxInputVideos: referenceVideoCount } : {}),
+    ...(referenceAudioCount > 0 ? { maxInputAudios: referenceAudioCount } : {}),
+    ...(workflow.acceptsPartialReferenceMedia ? { maxTotalReferenceMedia: 12 } : {}),
+  };
   return {
     id: workflow.id,
     name: workflow.name,
@@ -775,15 +791,10 @@ export function comfyWorkflowDescriptor(
     priceUsd: 0,
     priceLabel: 'ComfyUI workflow',
     supportedModes: [mode],
-    ...(hasReferenceInputs ? {
-      ...(mode === 'first-last-frame' ? { supportsFirstLastFrame: true } : { supportsReferenceImages: true }),
-      capabilities: {
-        ...(referenceImageCount > 0 ? { maxInputImages: referenceImageCount } : {}),
-        ...(referenceVideoCount > 0 ? { maxInputVideos: referenceVideoCount } : {}),
-        ...(referenceAudioCount > 0 ? { maxInputAudios: referenceAudioCount } : {}),
-        ...(workflow.acceptsPartialReferenceMedia ? { maxTotalReferenceMedia: 12 } : {}),
-      },
-    } : {}),
+    ...(hasReferenceInputs
+      ? mode === 'first-last-frame' ? { supportsFirstLastFrame: true } : { supportsReferenceImages: true }
+      : {}),
+    ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
     available: true,
   };
 }

@@ -12,6 +12,10 @@ import { zhModelSettings } from './model-settings.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
   review: { captions: '字幕', version: '版本', download: '下载' },
+  voicePicker: {
+    descriptionLabel: '音色描述',
+    descriptionPlaceholder: '描述想要的音色：年龄、声线、语速与气质',
+  },
   exportTask: zhExportTask, editorSave: zhEditorSave, stageActors: zhStageActors,
   editorCaptions: { applyAll: '应用到全部字幕', burnHint: '合成 MP4 时将字幕烧录到画面并生成 .srt 字幕文件' },
   agentStatus: {

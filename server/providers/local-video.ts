@@ -26,6 +26,7 @@ import {
 } from './h3-tela.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 import { applyWorkflowSizeControls } from './comfyui-workflow-size.ts';
+import { findComfyWorkflowVoiceControl, setComfyWorkflowVoiceControl } from './comfyui-workflow-voice.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
 export { DEFAULT_TELA_URL, isTelaEndpointUrl, pickTelaCheckpointId, validateHttpEndpointUrl };
 import os from 'node:os';
@@ -805,7 +806,7 @@ async function runComfyPromptAndDownload(opts: {
 
   await opts.onProgress?.(`Queued local job ${promptId}...`);
 
-  const deadline = Date.now() + 15 * 60_000;
+  const deadline = Date.now() + 30 * 60_000;
   let pollDelayMs = 150;
   let completedEntry: Record<string, unknown> | null = null;
 
@@ -986,7 +987,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     throw new Error('SGLang /v1/videos returned neither video outputs nor a job id');
   }
 
-  const deadline = Date.now() + 15 * 60_000;
+  const deadline = Date.now() + 30 * 60_000;
   let pollDelayMs = 150;
 
   while (Date.now() < deadline) {
@@ -1384,6 +1385,8 @@ export async function generateLocalWorkflowMedia(opts: {
   notes?: string;
   workflow: SyncedComfyWorkflow;
   prompt: string;
+  /** Per-shot voice ID or voice description for synced TTS workflows. */
+  voice?: string;
   durationSec?: number; aspectRatio?: string; resolution?: string;
   seed?: number;
   referenceImages?: Array<string | Buffer>;
@@ -1503,6 +1506,14 @@ export async function generateLocalWorkflowMedia(opts: {
   };
   const prepared = JSON.parse(JSON.stringify(reducedWorkflow ?? opts.workflow.workflow)) as Record<string, unknown>;
   const workflow = applyWorkflowSizeControls(substitute(prepared) as Record<string, unknown>, opts);
+  const requestedVoice = opts.voice?.trim();
+  if (requestedVoice && opts.workflow.modality === 'audio') {
+    const voiceControl = findComfyWorkflowVoiceControl(workflow, {
+      promptNodeId: opts.workflow.promptNodeId,
+      promptInput: opts.workflow.promptInput,
+    });
+    if (voiceControl) setComfyWorkflowVoiceControl(workflow, voiceControl, requestedVoice);
+  }
   if (!placed) throw new Error('The synced audio workflow is missing its prompt placeholder. Sync models again.');
   return runComfyPromptAndDownload({
     baseUrl: cleanHttpBaseUrl(opts.baseUrl),

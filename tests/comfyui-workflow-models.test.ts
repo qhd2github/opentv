@@ -13,7 +13,7 @@ import {
   ensureBuiltinRemoteComfyWorkflows,
 } from '../server/providers/comfyui-workflows.ts';
 import { generateLocalWorkflowMedia } from '../server/providers/local-video.ts';
-import { modelMatchesMediaMode, selectMediaModel } from '../shared/model-capabilities.ts';
+import { modelMatchesMediaMode, selectMediaModel, speechVoiceState } from '../shared/model-capabilities.ts';
 import { canUseBuiltInVoice } from '../shared/speech-selection.ts';
 import type { ModelDescriptor, ProviderConfig, SyncedComfyWorkflow } from '../shared/types.ts';
 
@@ -146,7 +146,21 @@ describe('Remote ComfyUI workflows as models', () => {
     assert.equal(descriptor.providerKind, 'local-video');
     assert.deepEqual(descriptor.supportedModes, ['text-to-speech']);
     assert.equal(modelMatchesMediaMode(descriptor, 'audio', 'text-to-speech'), true);
-    assert.equal(canUseBuiltInVoice(descriptor), true);
+    assert.equal(canUseBuiltInVoice(descriptor), false);
+    assert.equal(descriptor.capabilities?.acceptsVoiceDescription, true);
+    assert.equal(descriptor.capabilities?.defaultVoice, '一个年轻女性的声音，语气愉快。');
+    const defaultVoice = speechVoiceState(descriptor, {});
+    assert.equal(defaultVoice.voice, '一个年轻女性的声音，语气愉快。');
+    assert.equal(defaultVoice.blocked, false);
+    const historicalVoice = speechVoiceState(descriptor, { voiceSource: 'unconfirmed' });
+    assert.equal(historicalVoice.voice, '一个年轻女性的声音，语气愉快。');
+    assert.equal(historicalVoice.blocked, false);
+    const customVoice = speechVoiceState(descriptor, {
+      voiceId: '低沉沙哑的男声', speakerVoice: '低沉沙哑的男声',
+    });
+    assert.equal(customVoice.acceptsVoiceDescription, true);
+    assert.equal(customVoice.voice, '低沉沙哑的男声');
+    assert.equal(customVoice.blocked, false);
 
     const trailingUiValue = uiWorkflow();
     trailingUiValue.nodes[0].widgets_values = ['sample', 'frontend-only-trailing-value'];
@@ -584,6 +598,8 @@ describe('Remote ComfyUI workflows as models', () => {
     const audioOption = synced.find((model) => model.id === MODEL_ID);
     assert.equal(audioOption?.modality, 'audio');
     assert.equal(audioOption?.providerKind, 'local-video');
+    assert.equal(audioOption?.capabilities?.acceptsVoiceDescription, true);
+    assert.equal(audioOption?.capabilities?.defaultVoice, '一个年轻女性的声音，语气愉快。');
     assert.equal(synced.some((model) => model.modality === 'audio' && model.id !== MODEL_ID), false);
     assert.ok(requests.includes('GET /object_info'));
     assert.ok(requests.includes('GET /userdata'));
@@ -604,7 +620,11 @@ describe('Remote ComfyUI workflows as models', () => {
     // A later manual sync replaces the stored API graph with the workflow's
     // current remote content, so edited workflow defaults take effect.
     servedWorkflow.nodes[0].widgets_values = ['一个年轻女性的声音，语气温柔。'];
-    await service.listModels({ providerId: 'local-minimax-h3', refresh: true, retry: 'manual' });
+    const resynced = await service.listModels({ providerId: 'local-minimax-h3', refresh: true, retry: 'manual' });
+    assert.equal(
+      resynced.find((model) => model.id === MODEL_ID)?.capabilities?.defaultVoice,
+      '一个年轻女性的声音，语气温柔。',
+    );
     const updated = JSON.parse(await readFile(configPath, 'utf8')) as { providers: ProviderConfig[] };
     const updatedWorkflow = updated.providers.find((item) => item.id === 'local-minimax-h3')?.syncedWorkflows?.[0];
     assert.equal(updatedWorkflow?.workflow['25'] && (updatedWorkflow.workflow['25'] as { inputs?: Record<string, unknown> }).inputs?.prompt, '一个年轻女性的声音，语气温柔。');
@@ -628,6 +648,26 @@ describe('Remote ComfyUI workflows as models', () => {
     assert.ok(requests.includes('POST /prompt'));
     assert.ok(requests.includes('GET /history/speech-prompt-1'));
     assert.ok(requests.includes('GET /view'));
+
+    const customVoice = '低沉沙哑的男声，语速缓慢。';
+    const voiced = await service.generateAudio({
+      model: MODEL_ID,
+      providerId: 'local-minimax-h3',
+      prompt: '这句台词使用自定义音色。',
+      voice: customVoice,
+      onProgress: () => {},
+    });
+    assert.equal(voiced.outputs.length, 1);
+    assert.equal(captured.prompt?.['23'].inputs?.prompt, '这句台词使用自定义音色。');
+    assert.equal(captured.prompt?.['25'].inputs?.prompt, customVoice);
+    assert.deepEqual(captured.prompt?.['24'].inputs?.instruct, ['25', 0]);
+    const storedAfterVoice = JSON.parse(await readFile(configPath, 'utf8')) as { providers: ProviderConfig[] };
+    const storedWorkflow = storedAfterVoice.providers.find((item) => item.id === 'local-minimax-h3')?.syncedWorkflows?.[0];
+    assert.equal(
+      (storedWorkflow?.workflow['25'] as { inputs?: Record<string, unknown> } | undefined)?.inputs?.prompt,
+      '一个年轻女性的声音，语气温柔。',
+      'a per-shot voice must not overwrite the synced workflow default',
+    );
 
     // An app restart keeps the synced workflow usable without another discovery.
     const reloaded = new ProviderService(configPath);

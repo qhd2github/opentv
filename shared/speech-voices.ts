@@ -25,21 +25,29 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   const canUseBuiltIn = canUseBuiltInVoice(model);
   const builtIn = model && !voices.length && !required && !account &&
     (!hasNamedVoice || (canUseBuiltIn && data.voiceSource === 'built-in'));
-  const acceptsVoiceId = model?.providerKind === 'atlascloud' && !!model.capabilities?.acceptsVoiceId;
-  const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn));
+  const acceptsVoiceId = Boolean(model?.capabilities?.acceptsVoiceId);
+  const acceptsVoiceDescription = Boolean(model?.capabilities?.acceptsVoiceDescription);
+  // A workflow-saved voice description is the live default for every take.
+  // Existing ComfyUI voiceovers keep using it without a confirmation prompt.
+  const descriptionDefault = acceptsVoiceDescription && model?.capabilities?.defaultVoice?.trim();
+  const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn && !descriptionDefault));
   const verified = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
   // An omitted enum (even with a default) cannot invalidate an explicit ID. Never carry
   // a different model's selection into an unlisted custom endpoint without confirmation.
   const prior = data.previousVoice;
   const inherited = prior && prior.voiceId === requested && (prior.model !== model?.id || prior.providerId !== model?.providerId);
   const unlisted = !verified && !needsConfirmation && !inherited && requested &&
-    !model?.capabilities?.voices?.length && (account || acceptsVoiceId || (!required && model?.providerKind === 'openai-compatible'));
+    !model?.capabilities?.voices?.length &&
+    (account || acceptsVoiceId || acceptsVoiceDescription || (!required && model?.providerKind === 'openai-compatible'));
   const voice = verified || (unlisted ? requested : undefined);
   // A new account shot may have only a model ID while its individual schema is unavailable.
   // Defer to dispatch without choosing a voice, never bypass an existing shot's confirmation.
   const blocked = !voice && Boolean(requested || needsConfirmation || voices.length || required);
   const pendingVerification = account && !blocked && (Boolean(unlisted) || !voice);
-  return { requested, voice, voices, source, blocked, needsConfirmation, pendingVerification, canUseBuiltIn, acceptsVoiceId } as const;
+  return {
+    requested, voice, voices, source, blocked, needsConfirmation, pendingVerification,
+    canUseBuiltIn, acceptsVoiceId, acceptsVoiceDescription,
+  } as const;
 }
 
 let elevenLabsVoicesCache: Map<string, readonly [string, 'f' | 'm' | 'n']> | undefined;

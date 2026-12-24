@@ -3631,6 +3631,7 @@ export class ProviderService {
         notes: provider.notes,
         workflow,
         prompt: req.prompt,
+        voice: req.voice,
         durationSec: req.duration,
         signal: req.signal,
         onProgress: req.onProgress,

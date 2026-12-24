@@ -386,7 +386,11 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
   apply: (patch: Partial<CanvasNode['data']>) => void;
   cancel: () => void;
 }) {
-  const [draft, setDraft] = useState<string>();
+  const voiceCopy = useI18n().voicePicker;
+  const description = state.acceptsVoiceDescription;
+  const [draft, setDraft] = useState<string | undefined>(
+    () => description ? state.voice ?? state.voices[0] : undefined,
+  );
   const [refreshing, setRefreshing] = useState(false);
   const { voice, voices, requested, blocked, source } = state;
   const selected = draft ?? voice;
@@ -403,11 +407,12 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
           ? isZh ? `原音色 ${requested} 暂不可用，台词和旧配音已保留。` : `${requested} is unavailable. Your dialogue and audio are saved.`
           : state.pendingVerification && !voice ? (isZh ? '生成前将核验模型是否提供默认音色。' : 'The model’s default voice will be checked before generation.')
           : state.pendingVerification ? (isZh ? `生成前核验音色 · ${voice}` : `Verify before generation · ${voice}`)
-          : voice ? (source === 'default' ? (isZh ? '模型默认 · ' : 'Model default · ') : (isZh ? '已选 · ' : 'Selected · ')) + voice
+          : voice ? (source === 'default' ? (isZh ? '模型默认 · ' : 'Model default · ') : (isZh ? '已选 · ' : 'Selected · ')) +
+            (description ? speechVoiceLabel(voice, isZh) : voice)
           : blocked ? (isZh ? '请先确认音色，再生成配音。' : 'Confirm a voice before generating speech.')
           : (isZh ? '此模型使用内置音色。' : 'This model uses its built-in voice.')}
       </span>
-      {voices.length > 0 && (
+      {voices.length > 0 && !description && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-4)', maxHeight: '25vh', overflowY: 'auto' }}>
           {voices.map(id => (
             <Button key={id} type="button" variant="plain" title={id} aria-pressed={selected === id}
@@ -423,14 +428,19 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
           {isZh ? '本镜使用内置音色' : 'Use built-in voice for this shot'}
         </Button>
       )}
-      {state.acceptsVoiceId && (
+      {(state.acceptsVoiceId || description) && (
         <label className="otv-form-stack">
-          {isZh ? '音色 ID' : 'Voice ID'}
-          <input type="text" value={draft ?? ''} placeholder={isZh ? '输入模型支持的音色 ID' : 'Enter a supported voice ID'}
-            onChange={event => setDraft(event.target.value)} />
+          {description ? voiceCopy.descriptionLabel : (isZh ? '音色 ID' : 'Voice ID')}
+          {description ? (
+            <textarea rows={3} value={draft ?? voice ?? ''} placeholder={voiceCopy.descriptionPlaceholder}
+              style={{ resize: 'vertical' }} onChange={event => setDraft(event.target.value)} />
+          ) : (
+            <input type="text" value={draft ?? ''} placeholder={isZh ? '输入模型支持的音色 ID' : 'Enter a supported voice ID'}
+              onChange={event => setDraft(event.target.value)} />
+          )}
         </label>
       )}
-      {(state.pendingVerification || (blocked && !voices.length && !state.canUseBuiltIn && !state.acceptsVoiceId)) && (
+      {(state.pendingVerification || (blocked && !voices.length && !state.canUseBuiltIn && !state.acceptsVoiceId && !description)) && (
         <Button type="button" variant="secondary" size="xs" loading={refreshing}
           onClick={async () => {
             setRefreshing(true);
@@ -450,12 +460,13 @@ function SpeechVoicePicker({ state, data, isZh, apply, cancel }: {
           {isZh ? '恢复原模型' : 'Restore model'} · {speechVoiceLabel(previous.voiceId, isZh)}
         </Button>
       )}
-      {(voices.length > 0 || state.acceptsVoiceId) && (
+      {(voices.length > 0 || state.acceptsVoiceId || description) && (
         <>
           <span className="otv-subtle">{isZh ? '只改本镜，确认后不会自动生成。' : 'Only this shot changes. Generating is a separate step.'}</span>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-4)' }}>
             <Button type="button" size="xs" variant="plain" onClick={cancel}>{isZh ? '取消' : 'Cancel'}</Button>
-            <Button type="button" size="xs" variant="primary" disabled={!draft?.trim() || (!state.acceptsVoiceId && !voices.includes(draft))}
+            <Button type="button" size="xs" variant="primary"
+              disabled={!draft?.trim() || (!state.acceptsVoiceId && !description && !voices.includes(draft))}
               onClick={() => apply({ voiceId: draft, speakerVoice: draft })}>
               {isZh ? '确认音色' : 'Confirm voice'}
             </Button>

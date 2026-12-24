@@ -12,6 +12,10 @@ import { enModelSettings } from './model-settings.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
+  voicePicker: {
+    descriptionLabel: 'Voice description',
+    descriptionPlaceholder: 'Describe the voice: age, tone, pace and character',
+  },
   exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
   editorCaptions: { applyAll: 'Apply to all subtitles', burnHint: 'Burn subtitles into MP4 and save a separate .srt' },
   agentStatus: {

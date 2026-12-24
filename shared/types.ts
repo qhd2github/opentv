@@ -704,6 +704,8 @@ export interface ModelCapabilities {
   defaultVoice?: string;
   voiceRequired?: boolean;
   acceptsVoiceId?: boolean;
+  /** Free-form voice description, such as a ComfyUI VoiceDesign instruction. */
+  acceptsVoiceDescription?: boolean;
   maxTextLength?: number;
   maxInputImages?: number;
   maxInputVideos?: number;

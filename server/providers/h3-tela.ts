@@ -407,7 +407,7 @@ export async function generateViaTelaVideo(
     throw new Error('Tela /v1/videos returned neither video outputs nor a job id');
   }
 
-  const deadline = Date.now() + 15 * 60_000;
+  const deadline = Date.now() + 30 * 60_000;
   let pollDelayMs = 250;
 
   while (Date.now() < deadline) {
