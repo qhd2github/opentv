@@ -260,9 +260,23 @@ export function hasExplicitProductionCommand(messageText: string): boolean {
   return /(?:^|\s)\/novel-(?:outline|characters|art|script|staging|storyboard)(?=$|\s|[,.;:!?])/i.test(messageText);
 }
 
+/**
+ * A request to execute media work, or to correct a production method that was
+ * already chosen, is not a request for a new canvas-only shuohao blueprint.
+ * Keep these out of the broad creative-intent path so an explicit generation
+ * request never has its session mode silently overridden.
+ */
+export function isProductionExecutionRequest(messageText: string): boolean {
+  if (/全能模式|全自动模式|自动模式|\b(?:auto|full)\s+mode\b/iu.test(messageText)) return true;
+  if (/(?:不要|不用|不做|别|别再|不再|取消|去掉|删掉)[^\n]{0,12}(?:关键帧|首尾帧|拆分(?:成)?|拆成|每镜|逐镜)/u.test(messageText)) return true;
+  const media = '(?:视频|成片|片段|图片|首帧|尾帧|首尾帧|关键帧|音频|配音|配乐|音乐)(?!提示词|脚本|方案|分镜|镜头|大纲|剧情|文案)';
+  if (new RegExp(`(?:直接|立即|马上|先|只|开始)[^\\n]{0,12}(?:出|生成|做|跑|来)[^\\n]{0,10}${media}|(?:直接|立即|马上)[^\\n]{0,4}(?:出片|成片)`, 'u').test(messageText)) return true;
+  return new RegExp(`(?:出|生成|跑|重跑|重出|补出|补生成|重新生成|重新出|重新制作|重做)[^\\n]{0,20}${media}`, 'u').test(messageText);
+}
+
 /** Broad creative intent used only when the configured backend already covers every text stage. */
 export function isProductionCreativeRequest(messageText: string): boolean {
-  if (isProductionStatusQuestion(messageText)) return false;
+  if (isProductionStatusQuestion(messageText) || isProductionExecutionRequest(messageText)) return false;
   return /(?:(?:改编|改成|写成|做成|做|转为|重写|重做|重新|生成|制作|搭建|创建|设计|规划|拆解|写|拍成|来)[^\n]{0,24}(?:短剧|短片|动漫|动画|漫剧|故事|剧本|大纲|分镜|角色|美术|场景|道具|站位|成片|视频|画布|项目|节点))|(?:(?:make|create|generate|build|produce|adapt|rewrite|turn)\b[^\n]{0,40}\b(?:short drama|anime|animation|comic|story|script|screenplay|storyboard|outline|film|video|canvas|project|nodes?)\b)/iu.test(messageText);
 }
 
@@ -277,6 +291,7 @@ export function productionStagesFromRequest(messageText: string): ProductionStag
   // Polite requests ending in "吗？" are still requests; only status wording
   // suppresses automatic mounting.
   if (isProductionStatusQuestion(messageText)) return [];
+  if (isProductionExecutionRequest(messageText)) return [];
   if (isProductionBlueprintRequest(messageText)) {
     return PRODUCTION_STAGES.filter((stage) => stage !== 'character-refs');
   }

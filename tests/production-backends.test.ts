@@ -415,6 +415,20 @@ describe('OpenTV production backend contract and switching', () => {
     assert.equal(await service.buildAgentContext(project.id, '你好'), null);
     assert.equal(await service.buildAgentContext(project.id, '这个镜头1的场景不对，请重出图片'), null);
     assert.equal(await service.buildAgentContext(project.id, '检查下目前生成的分镜有用到 shuohao 吗'), null);
+    for (const executionRequest of [
+      '改成全能模式重新制作第一集所有分镜',
+      '不要拆分成3个分镜，每段用一个分镜直接生成',
+      '不做关键帧了，直接出视频，一段一个视频',
+      '重新生成E01-02分镜1的首尾帧，主角应该面向场景中的王座，大殿两侧站立着文武官员',
+      '直接生成一个视频',
+    ]) {
+      assert.equal(
+        await service.buildAgentContext(project.id, executionRequest),
+        null,
+        `an execution or method-correction request must not mount the canvas-only blueprint: ${executionRequest}`,
+      );
+      assert.deepEqual(productionStagesFromRequest(executionRequest), [], executionRequest);
+    }
 
     // Common conversational phrasing uses bare 做 rather than 做成/制作.
     const bare = await service.buildAgentContext(project.id, '我要做一个掩耳盗铃的故事');
@@ -673,5 +687,12 @@ describe('OpenTV production backend contract and switching', () => {
     assert.match(requests[3]!, /STAGED REVIEW MODE/);
     assert.doesNotMatch(requests[3]!, /&lt;production_skill stage="characters"/);
     assert.doesNotMatch(requests[3]!, /&lt;production_blueprint/);
+
+    const executionSession = await runtime.createSession(project.id, { agentId: 'opentv-native', modelId: 'test' });
+    await runtime.sendMessage(project.id, executionSession.id, { content: '不做关键帧了，直接出视频，一段一个视频' });
+    assert.equal(requests.length, 5);
+    assert.doesNotMatch(requests[4]!, /&lt;production_backend/);
+    assert.doesNotMatch(requests[4]!, /opentv_production_validate_artifact/);
+    assert.doesNotMatch(requests[4]!, /&lt;production_blueprint/);
   });
 });

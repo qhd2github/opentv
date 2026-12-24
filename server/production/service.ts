@@ -9,6 +9,7 @@ import {
   hasExplicitProductionCommand,
   isProductionBlueprintRequest,
   isProductionCreativeRequest,
+  isProductionExecutionRequest,
   isProductionStatusQuestion,
   isProductionStage,
   productionStagesFromRequest,
@@ -712,8 +713,10 @@ export class ProductionService {
     const explicitCommand = hasExplicitProductionCommand(routingText);
     const mentionsBackend = isProductionBlueprintRequest(routingText);
     const creativeRequest = isProductionCreativeRequest(routingText);
+    const executionRequest = isProductionExecutionRequest(routingText);
     const statusQuestion = isProductionStatusQuestion(routingText);
     if (statusQuestion && !explicitCommand) return null;
+    if (executionRequest && !explicitCommand) return null;
     if (!explicitCommand && !mentionsBackend && !creativeRequest) return null;
     const project = await this.store.getProject(projectId);
     const global = await this.getGlobalSettings();
