@@ -3,7 +3,7 @@
   "productName": "OpenTV",
   "desktopName": "opentv.desktop",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "OpenTV cross-platform Electron desktop shell for macOS, Windows, and Linux.",
   "type": "module",
   "main": "dist/main.mjs",
